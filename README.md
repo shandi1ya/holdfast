@@ -10,7 +10,7 @@
 ![Node.js 22+](https://img.shields.io/badge/node-%E2%89%A522.5-2647D9)
 ![Dependencies: none](https://img.shields.io/badge/dependencies-0-15803D)
 
-[Run it locally](#run-it-locally) · [Deploy](docs/DEPLOY.md) · [API](docs/API.md) · [Security](SECURITY.md)
+[Run it locally](#run-it-locally) · [Deploy](docs/DEPLOY.md) · [API](docs/API.md) · [Security](.github/SECURITY.md)
 
 <img src="docs/screenshots/home.png" alt="Holdfast home page: a milestone strip showing money locked in escrow for the first milestone" width="860">
 
@@ -60,14 +60,14 @@ npm start
 
 Open http://localhost:3000, click **Log in** and pick a demo account (password `demo123`). The demo clock in the sidebar fast-forwards days, so you can watch auto-release and abandonment happen.
 
-On Windows or macOS without a terminal, double-click `start-windows.bat` or `start-mac.command`. [docs/SETUP.md](docs/SETUP.md) walks through every step, plus Google sign-in and scenarios to try.
+On Windows or macOS without a terminal, double-click `start-windows.bat` or `start-mac.command` in the `scripts` folder. [docs/SETUP.md](docs/SETUP.md) walks through every step, plus Google sign-in and scenarios to try.
 
 ## Tests and security check
 
 ```bash
 npm test            # 5 suites: rules, features, Google sign-in, attack tests, live API
 npm run security    # the security checklist plus every test
-node security-check.js --live https://your-address   # check a deployed site from outside
+npm run security -- --live https://your-address   # check a deployed site from outside
 ```
 
 GitHub Actions runs both on every push and pull request.
@@ -75,24 +75,30 @@ GitHub Actions runs both on every push and pull request.
 ## How it's built
 
 ```
-server.js          HTTP server, API, sessions, CSRF, rate limits, headers, live updates
-public/core.js     the rules engine, shared by the server and the in-browser demo
-public/ui.js       the single-page frontend (no framework)
-lib/               database (node:sqlite), files, mail (SMTP), PDF, logs, AI summary
-google.js          Google sign-in with ID-token signature checks
-test*.js           test suites; security-check.js runs the whole checklist
-docs/              setup, deployment, API reference, design notes, screenshots
+holdfast/
+├── public/      frontend: index.html, ui.js, styles.css, and core.js (the rules engine,
+│                shared by the server and the in-browser demo)
+├── server/      backend: index.js (HTTP server and API), database, Google sign-in,
+│                email, files, PDFs, logs, AI summary
+├── tests/       five test suites, including attack tests
+├── scripts/     security check, and double-click launchers for Windows and macOS
+├── deploy/      Render Blueprint and Dockerfile
+├── docs/        setup, deployment, API reference, design notes, screenshots
+└── .github/     CI, issue templates, security policy, contributing guide
 ```
 
 Everything runs on the Node.js standard library, so there are no dependencies to audit or update.
 
 ## Deploy
 
-[docs/DEPLOY.md](docs/DEPLOY.md) covers Render (a ready `render.yaml` is included), Railway, a Linux server and Docker. Demo mode switches itself off once the site has a real address.
+- **Show the project for free on Vercel.** The included `vercel.json` publishes the frontend, which runs the whole app in each visitor's browser in demo mode. Import the repo on vercel.com and click Deploy.
+- **Run the full version with the backend** on Render (Blueprint in `deploy/`), Railway, a Linux server or Docker. Demo mode switches itself off once the site has a real address.
+
+Both are explained step by step in [docs/DEPLOY.md](docs/DEPLOY.md).
 
 ## Status
 
-Holdfast is a complete working product with **practice money**. Before it handles real payments it needs a licensed escrow or payment partner, KYC, terms of service written with a lawyer, and a professional security review. See [SECURITY.md](SECURITY.md).
+Holdfast is a complete working product with **practice money**. Before it handles real payments it needs a licensed escrow or payment partner, KYC, terms of service written with a lawyer, and a professional security review. See [SECURITY.md](.github/SECURITY.md).
 
 ## License
 

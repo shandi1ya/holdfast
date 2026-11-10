@@ -26,4 +26,4 @@ jobs:
         run: npm test
 
       - name: Run security check
-        run: node security-check.js
+        run: npm run security

@@ -1,4 +1,5 @@
-# Render Blueprint for Holdfast. On render.com: New → Blueprint → pick this repository.
+# Render Blueprint for Holdfast. On render.com: New → Blueprint → pick this repository,
+# and set "Blueprint Path" to deploy/render.yaml.
 # Step-by-step guide: docs/DEPLOY.md
 services:
   - type: web
@@ -7,7 +8,7 @@ services:
     plan: starter            # a paid plan is needed for the persistent disk below
     region: singapore        # closest Render region to India; change if your users are elsewhere
     buildCommand: node --version   # nothing to build or install
-    startCommand: node server.js
+    startCommand: node server/index.js
     healthCheckPath: /api/healthz
     autoDeployTrigger: checksPass  # redeploy after a push, once the GitHub tests pass
     disk:

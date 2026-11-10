@@ -1,10 +1,10 @@
 /*
  * Attack tests: tries to break in the way a real attacker would.
- * Run:  node test-security.js
+ * Run:  node tests/security.test.js
  */
 const crypto = require('crypto');
 const assert = require('assert');
-const { createApp, emptyStore } = require('./public/core.js');
+const { createApp, emptyStore } = require('../public/core.js');
 
 let passed = 0;
 function test(name, fn) {
@@ -182,7 +182,7 @@ test('every form survives junk input without crashing or storing huge data', () 
   assert(n === 2500);
 });
 test('names in avatars are escaped too', () => {
-  const ui = require('fs').readFileSync(__dirname + '/public/ui.js', 'utf8');
+  const ui = require('fs').readFileSync(__dirname + '/../public/ui.js', 'utf8');
   assert(/function initials\(n\) \{ return esc\(/.test(ui));
 });
 

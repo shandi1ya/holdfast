@@ -1,7 +1,7 @@
 /*
  * HTTP tests for the real server: security headers, cookies, CSRF, rate limits, uploads,
  * downloads, live updates, PDF records, health check, production mode and SMTP email.
- * Run:  node test-api.js
+ * Run:  node tests/api.test.js
  */
 const { spawn } = require('child_process');
 const net = require('net');
@@ -17,7 +17,7 @@ function check(name, fn) { checks.push([name, fn]); }
 function startServer(env) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hf-api-'));
   const port = 3700 + Math.floor(Math.random() * 200);
-  const child = spawn(process.execPath, [path.join(__dirname, 'server.js')], {
+  const child = spawn(process.execPath, [path.join(__dirname, '..', 'server', 'index.js')], {
     env: Object.assign({}, process.env, { PORT: String(port), DATA_DIR: dir, ENV_FILE: '/nonexistent', VIRUS_SCAN: 'off' }, env), stdio: ['ignore', 'pipe', 'pipe']
   });
   let out = '';
@@ -71,8 +71,8 @@ check('security headers on pages and API', async ({ base }) => {
   assert.strictEqual(r.headers.get('x-content-type-options'), 'nosniff');
   const html = await r.text();
   assert(!/<script>/.test(html), 'no inline scripts (CSP would block them)');
-  assert.strictEqual((await fetch(base + '/../server.js')).status !== 200, true);
-  assert.notStrictEqual((await fetch(base + '/%2e%2e/server.js')).status, 200);
+  assert.strictEqual((await fetch(base + '/../server/index.js')).status !== 200, true);
+  assert.notStrictEqual((await fetch(base + '/%2e%2e/server/index.js')).status, 200);
 });
 check('health check', async ({ base }) => {
   const j = await (await fetch(base + '/api/healthz')).json();
@@ -176,7 +176,7 @@ check('data survives a restart', async (S) => {
   await S.stop(); S.stopped = true;
   const S2 = await (async () => {
     const port = 3950;
-    const child = spawn(process.execPath, [path.join(__dirname, 'server.js')], { env: Object.assign({}, process.env, { PORT: String(port), DATA_DIR: S.dir, ENV_FILE: '/nonexistent', VIRUS_SCAN: 'off' }), stdio: 'ignore' });
+    const child = spawn(process.execPath, [path.join(__dirname, '..', 'server', 'index.js')], { env: Object.assign({}, process.env, { PORT: String(port), DATA_DIR: S.dir, ENV_FILE: '/nonexistent', VIRUS_SCAN: 'off' }), stdio: 'ignore' });
     const base = 'http://localhost:' + port;
     for (let i = 0; i < 80; i++) { try { await fetch(base + '/api/healthz'); break; } catch (e) { await new Promise((r) => setTimeout(r, 100)); } }
     return { base, stop: () => new Promise((r) => { child.on('exit', r); child.kill('SIGTERM'); }) };

@@ -1,6 +1,6 @@
-/* Tests for accounts, security and the newer contract features. Run:  node test-features.js */
+/* Tests for accounts, security and the newer contract features. Run:  node tests/features.test.js */
 const assert = require('assert');
-const { createApp, emptyStore, DAY } = require('./public/core.js');
+const { createApp, emptyStore, DAY } = require('../public/core.js');
 
 let passed = 0;
 function test(name, fn) { fn(); passed++; console.log('  ✓ ' + name); }

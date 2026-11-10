@@ -1,6 +1,6 @@
 /*
  * Holdfast server.
- * Run it with:  node server.js     then open  http://localhost:3000
+ * Run it with:  npm start  (or node server/index.js)     then open  http://localhost:3000
  *
  * What it does
  * - Serves the website from the "public" folder and answers /api/... using the rules in public/core.js
@@ -18,14 +18,14 @@ const https = require('https');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { createApp, emptyStore } = require('./public/core.js');
+const { createApp, emptyStore } = require('../public/core.js');
 const google = require('./google.js');
-const dbLib = require('./lib/db.js');
-const { createFileStore } = require('./lib/files.js');
-const { createMailer } = require('./lib/mailer.js');
-const { contractPdf } = require('./lib/pdf.js');
-const { createLogger } = require('./lib/logger.js');
-const ai = require('./lib/ai.js');
+const dbLib = require('./db.js');
+const { createFileStore } = require('./files.js');
+const { createMailer } = require('./mailer.js');
+const { contractPdf } = require('./pdf.js');
+const { createLogger } = require('./logger.js');
+const ai = require('./ai.js');
 
 // Everything this program creates (database, uploads, backups, logs) is readable only by the account running it
 process.umask(0o077);
@@ -39,7 +39,8 @@ function loadEnv(file) {
     });
   } catch (e) { /* no .env file: that's fine */ }
 }
-loadEnv(process.env.ENV_FILE || path.join(__dirname, '.env'));
+const ROOT = path.join(__dirname, '..');
+loadEnv(process.env.ENV_FILE || path.join(ROOT, '.env'));
 const env = process.env;
 const bool = (v, d) => (v === undefined || v === '' ? d : /^(1|true|yes|on)$/i.test(v));
 // On Render or Railway, use the address the host gives the site when PUBLIC_URL isn't set.
@@ -49,7 +50,7 @@ const PUBLIC_URL = env.PUBLIC_URL || env.RENDER_EXTERNAL_URL || (env.RAILWAY_PUB
 const CFG = {
   port: Number(env.PORT) || 3000,
   host: env.HOST || '0.0.0.0',
-  dataDir: path.resolve(env.DATA_DIR || path.join(__dirname, 'data')),
+  dataDir: path.resolve(env.DATA_DIR || path.join(ROOT, 'data')),
   // Demo mode (demo accounts, demo clock, on-screen mailbox) is on by default only on your own computer.
   // Online (PUBLIC_URL set to a real address) it is off unless you turn it on.
   demo: bool(env.DEMO_MODE, !PUBLIC_URL || /^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/.test(PUBLIC_URL)),
@@ -74,7 +75,7 @@ const SECURE_COOKIE = CFG.publicUrl.startsWith('https://');
 const PUBLIC_ORIGIN = new URL(CFG.publicUrl).origin;
 const GOOGLE_ON = !!(CFG.googleId && CFG.googleSecret);
 const REDIRECT_URI = CFG.publicUrl + '/auth/google/callback';
-const PUBLIC_DIR = path.join(__dirname, 'public');
+const PUBLIC_DIR = path.join(ROOT, 'public');
 const MAX_BODY = Math.ceil(CFG.maxUploadMb * 1024 * 1024 * 1.4) + 64 * 1024; // base64 makes files ~33% bigger
 const COOKIE = SECURE_COOKIE ? '__Host-hf_session' : 'hf_session';
 const MAX_JSON = 200 * 1024; // forms are small; only file uploads may be bigger
@@ -473,7 +474,7 @@ server.listen(CFG.port, CFG.host, () => {
   if (!CFG.demo && !mailer) warn.push('No SMTP_HOST set: verification and reset emails will only be written to the log. Set SMTP_* in .env.');
   if (!CFG.demo && !SECURE_COOKIE) warn.push('PUBLIC_URL is not https://. Put the site behind HTTPS before real users sign in.');
   if (!CFG.demo && !CFG.adminEmails.length) warn.push('ADMIN_EMAILS is empty: nobody can open the admin console.');
-  try { if (fs.existsSync(path.join(__dirname, '.env')) && (fs.statSync(path.join(__dirname, '.env')).mode & 0o077)) { fs.chmodSync(path.join(__dirname, '.env'), 0o600); } } catch (e) { warn.push('Could not make .env private. Run: chmod 600 .env'); }
+  try { if (fs.existsSync(path.join(ROOT, '.env')) && (fs.statSync(path.join(ROOT, '.env')).mode & 0o077)) { fs.chmodSync(path.join(ROOT, '.env'), 0o600); } } catch (e) { warn.push('Could not make .env private. Run: chmod 600 .env'); }
   if (process.getuid && process.getuid() === 0) warn.push('Running as the root user. Use a normal account (see docs/DEPLOY.md) so a bug can\'t touch the whole server.');
   if (CFG.demo && !/localhost|127\.0\.0\.1/.test(CFG.publicUrl)) warn.push('DEMO_MODE is on for a public address: anyone can log in to the demo accounts.');
   if (CFG.practiceMoney && !CFG.demo) warn.push('PRACTICE_MONEY is on: users can add pretend money. Real payments are not built yet.');

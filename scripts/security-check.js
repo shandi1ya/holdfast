@@ -1,8 +1,8 @@
 /*
  * Holdfast security check: one command that goes through the whole checklist.
  *
- *   node security-check.js                      check the code, your settings and run every test
- *   node security-check.js --live https://...   also check your live site from the outside
+ *   node scripts/security-check.js                      check the code, your settings and run every test
+ *   node scripts/security-check.js --live https://...   also check your live site from the outside
  *
  * ✓ = fine   ! = worth fixing before launch   ✗ = must fix
  */
@@ -10,7 +10,7 @@ const fs = require('fs');
 const path = require('path');
 const { execFileSync, spawnSync } = require('child_process');
 
-const ROOT = __dirname;
+const ROOT = path.join(__dirname, '..');
 const live = (process.argv.indexOf('--live') >= 0 && process.argv[process.argv.indexOf('--live') + 1]) || null;
 const results = [];
 const ok = (area, msg) => results.push(['✓', area, msg]);
@@ -128,7 +128,7 @@ else ok('Update packages', 'Node.js ' + process.version + '. Install each new 22
 
 /* ---------- 5. Unused code ---------- */
 let unused = [];
-['public/ui.js', 'public/core.js', 'server.js', 'google.js'].concat(fs.readdirSync(path.join(ROOT, 'lib')).map((f) => 'lib/' + f)).forEach((f) => {
+['public/ui.js', 'public/core.js'].concat(fs.readdirSync(path.join(ROOT, 'server')).filter((f) => f.endsWith('.js')).map((f) => 'server/' + f)).forEach((f) => {
   const s = fs.readFileSync(path.join(ROOT, f), 'utf8');
   [...new Set([...s.matchAll(/function ([A-Za-z_][\w]*)\s*\(/g)].map((m) => m[1]))].forEach((n) => {
     if ((s.match(new RegExp('\\b' + n + '\\b', 'g')) || []).length < 2) unused.push(f + ': ' + n);
@@ -138,12 +138,12 @@ if (unused.length) warn('Unused code', 'Functions nothing uses: ' + unused.join(
 else ok('Unused code', 'Every function is used; no leftover test or debug endpoints outside demo mode.');
 
 /* ---------- 6. Error details ---------- */
-const core = fs.readFileSync(path.join(ROOT, 'public/core.js'), 'utf8'), srv = fs.readFileSync(path.join(ROOT, 'server.js'), 'utf8');
+const core = fs.readFileSync(path.join(ROOT, 'public/core.js'), 'utf8'), srv = fs.readFileSync(path.join(ROOT, 'server/index.js'), 'utf8');
 if (/Something went wrong on our side/.test(core) && !/e\.stack[^;]*sendJson|sendJson[^;]*e\.stack/.test(srv)) ok('Error details', 'Crashes answer with a plain "Something went wrong"; details go only to the private log.');
 else bad('Error details', 'An error response may include internal details.');
 
 /* ---------- 7. Every test, including the attack tests ---------- */
-['test.js', 'test-features.js', 'test-google.js', 'test-security.js', 'test-api.js'].forEach((t) => {
+fs.readdirSync(path.join(ROOT, 'tests')).filter((f) => f.endsWith('.test.js')).map((f) => 'tests/' + f).forEach((t) => {
   const r = spawnSync(process.execPath, [path.join(ROOT, t)], { cwd: ROOT, encoding: 'utf8', timeout: 300000 });
   const last = (r.stdout || '').trim().split('\n').pop();
   if (r.status === 0) ok('Full security check', t + ': ' + last);
@@ -168,7 +168,7 @@ async function checkLive(base) {
     if (/script-src 'self'/.test(h('content-security-policy'))) ok(area, 'Content-Security-Policy blocks injected scripts.'); else bad(area, 'Missing Content-Security-Policy.');
     if (h('x-content-type-options') === 'nosniff' && /DENY/i.test(h('x-frame-options'))) ok(area, 'nosniff and anti-framing headers are set.'); else bad(area, 'Missing nosniff or X-Frame-Options.');
     if (h('x-powered-by') || /\d/.test(h('server'))) warn(area, 'The server announces its software version (' + (h('x-powered-by') || h('server')) + '). Hide it in your proxy settings.');
-    for (const p of ['/.env', '/server.js', '/data/holdfast.db', '/../.env', '/.git/config', '/package.json']) {
+    for (const p of ['/.env', '/server/index.js', '/server.js', '/data/holdfast.db', '/../.env', '/.git/config', '/package.json']) {
       const x = await fetch(base + p, { redirect: 'manual' });
       if (x.status === 200) bad(area, p + ' can be downloaded!');
     }
@@ -197,6 +197,6 @@ async function checkLive(base) {
   });
   const nBad = results.filter((r) => r[0] === '✗').length, nWarn = results.filter((r) => r[0] === '!').length;
   console.log('\n' + (nBad ? nBad + ' problem' + (nBad > 1 ? 's' : '') + ' to fix' : 'No problems found') + (nWarn ? ', ' + nWarn + ' thing' + (nWarn > 1 ? 's' : '') + ' worth a look' : '') + '.');
-  if (!live) console.log('After you publish, run:  node security-check.js --live https://your-address');
+  if (!live) console.log('After you publish, run:  npm run security -- --live https://your-address');
   process.exitCode = nBad ? 1 : 0;
 })();

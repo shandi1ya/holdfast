@@ -1,7 +1,7 @@
-/* Scenario tests for the rules engine. Run:  node test.js */
+/* Scenario tests for the rules engine. Run:  node tests/rules.test.js */
 const assert = require('assert');
 const crypto = require('crypto');
-const { createApp, emptyStore, sha256 } = require('./public/core.js');
+const { createApp, emptyStore, sha256 } = require('../public/core.js');
 
 let passed = 0;
 function test(name, fn) { fn(); passed++; console.log('  ✓ ' + name); }

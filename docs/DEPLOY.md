@@ -1,6 +1,27 @@
 # Putting Holdfast online
 
-Holdfast is one Node.js program with no packages to install. It needs three things from a host:
+There are two ways to put Holdfast online:
+
+- **A free demo on Vercel**: the whole app runs in each visitor's browser. Best for showing the project.
+- **The full version** with the backend (accounts, email, database): needs a host with a disk.
+
+## Just showing the project? Use Vercel (free, 5 minutes)
+
+If you only want a live link for your portfolio, you don't need a server at all. Holdfast's frontend has a **browser demo mode**: the same rules engine (`public/core.js`) runs inside each visitor's browser and saves to their browser's storage. The included `vercel.json` publishes just the `public` folder.
+
+1. Sign up at **vercel.com** with your GitHub account (the free Hobby plan is enough).
+2. Click **Add New → Project**, import `holdfast`, and click **Deploy**. There's nothing to change: `vercel.json` already says there's no build step and which folder to publish.
+3. Your site is live at `https://holdfast-xxxx.vercel.app`. Every push to `main` redeploys it.
+
+What visitors get: the full app with demo accounts, the demo clock and every escrow rule. What they don't get: real sign-ups shared between people, emails, Google sign-in, file storage or PDFs from the server, because those need the backend. Each visitor's data stays in their own browser, and the **Reset demo** button clears it.
+
+Vercel can't run the full backend as it is: Vercel runs code as short-lived functions without a disk that keeps files, and Holdfast's database is a file. When you want real users, use one of the hosts below; the code is ready for them.
+
+---
+
+## The full version
+
+The backend is one Node.js program with no packages to install. It needs three things from a host:
 
 1. **Node.js 22 or newer** (or Docker)
 2. **A disk that survives restarts** for the `data` folder (database, uploaded files, backups, logs)
@@ -42,7 +63,7 @@ For a real domain, add the SPF and DKIM records your provider shows you, or emai
 
 | Host | Cost to start | Good for |
 |---|---|---|
-| **Render** | about $7/month (Starter instance) + $0.25 per GB of disk | The easiest: the included `render.yaml` sets everything up, HTTPS included |
+| **Render** | about $7/month (Starter instance) + $0.25 per GB of disk | The easiest: the included `deploy/render.yaml` sets everything up, HTTPS included |
 | **Railway** | Hobby plan, $5/month minimum, which counts towards usage; volumes about $0.15 per GB | Cheapest of the easy options for a small site |
 | **Your own Linux server** | from about $4–6/month, or free cloud credit | Full control; more setup |
 
@@ -50,11 +71,11 @@ All of them ask for a payment card. An Indian debit card works if online interna
 
 ### Option A: Render (recommended, about 15 minutes)
 
-The repository includes a `render.yaml` Blueprint, so Render reads the settings from it.
+The repository includes a `deploy/render.yaml` Blueprint, so Render reads the settings from it.
 
 1. Sign up at **render.com** with your GitHub account and allow it to see the `holdfast` repository.
-2. Click **New → Blueprint**, pick `holdfast`, and click **Apply**.
-3. Render asks for the values marked in `render.yaml`:
+2. Click **New → Blueprint**, pick `holdfast`, set **Blueprint Path** to `deploy/render.yaml`, and click **Apply**.
+3. Render asks for the values marked in `deploy/render.yaml`:
    - `ADMIN_EMAILS`: the email you will sign up with (you get the Admin console).
    - `SMTP_HOST`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM`: from your email provider (Step 1).
 4. Wait for the first deploy (a few minutes). Your site is live at `https://holdfast-xxxx.onrender.com`, with HTTPS and demo mode off.
@@ -65,9 +86,9 @@ What the Blueprint sets: Node 22, the Singapore region, a 1 GB disk at `/var/dat
 
 ### Option B: Railway
 
-1. Sign up at **railway.com** with GitHub, choose the Hobby plan, then **New Project → Deploy from GitHub repo → holdfast**. Railway builds it with the included `Dockerfile`.
+1. Sign up at **railway.com** with GitHub, choose the Hobby plan, then **New Project → Deploy from GitHub repo → holdfast**. Railway sees a Node.js app and runs `npm start`.
 2. Right-click the service → **Attach volume**, mount path `/data`.
-3. Under **Variables**, add `ADMIN_EMAILS` and the `SMTP_…` settings from Step 1. If the logs say the data folder can't be written, also add `RAILWAY_RUN_UID=0`.
+3. Under **Variables**, add `DATA_DIR=/data`, `ADMIN_EMAILS` and the `SMTP_…` settings from Step 1.
 4. Under **Settings → Networking**, click **Generate Domain**. Holdfast picks up that address by itself.
 
 ### Option C: your own server (any Linux VPS)
@@ -94,7 +115,7 @@ After=network.target
 User=holdfast
 WorkingDirectory=/opt/holdfast
 Environment=DATA_DIR=/var/lib/holdfast TRUST_PROXY=true
-ExecStart=/usr/bin/node server.js
+ExecStart=/usr/bin/node server/index.js
 Restart=always
 
 [Install]
@@ -116,7 +137,7 @@ sudo systemctl enable --now holdfast && sudo systemctl reload caddy
 ### Option D: Docker
 
 ```bash
-docker build -t holdfast .
+docker build -f deploy/Dockerfile -t holdfast .
 docker run -d --name holdfast -p 3000:3000 --env-file .env -v holdfast-data:/data --restart unless-stopped holdfast
 ```
 
@@ -130,7 +151,7 @@ Put a proxy with HTTPS in front (Caddy as above, or your host's).
 2. Sign up with the email in `ADMIN_EMAILS`. The confirmation email should arrive; click it.
 3. Look for **Admin** in the sidebar.
 4. Read the server's start-up message (host logs). Lines starting with `!` are settings still worth fixing.
-5. On your computer, in the Holdfast folder, run `node security-check.js --live https://your-address`. Fix anything marked ✗ (SECURITY.md explains each item).
+5. On your computer, in the Holdfast folder, run `npm run security -- --live https://your-address`. Fix anything marked ✗ ([SECURITY.md](../.github/SECURITY.md) explains each item).
 
 ## Looking after it
 
@@ -142,7 +163,7 @@ Put a proxy with HTTPS in front (Caddy as above, or your host's).
 
 ## Launch checklist
 
-- [ ] `node security-check.js --live https://your-address` shows no ✗
+- [ ] `npm run security -- --live https://your-address` shows no ✗
 - [ ] `DEMO_MODE=false`
 - [ ] `PUBLIC_URL` starts with `https://`
 - [ ] Email arrives (sign-up confirmation, password reset)
