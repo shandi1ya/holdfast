@@ -1,7 +1,7 @@
 {
   "name": "holdfast",
   "version": "1.0.0",
-  "description": "Milestone escrow for freelancers and clients",
+  "description": "Milestone escrow for freelancers and clients, so neither side gets ghosted",
   "private": true,
   "main": "server.js",
   "engines": {
@@ -12,5 +12,20 @@
     "test": "node test.js && node test-features.js && node test-google.js && node test-security.js && node test-api.js",
     "security": "node security-check.js"
   },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/shandi1ya/holdfast.git"
+  },
+  "homepage": "https://github.com/shandi1ya/holdfast#readme",
+  "bugs": {
+    "url": "https://github.com/shandi1ya/holdfast/issues"
+  },
+  "keywords": [
+    "escrow",
+    "freelance",
+    "milestones",
+    "nodejs",
+    "sqlite"
+  ],
   "license": "UNLICENSED"
 }

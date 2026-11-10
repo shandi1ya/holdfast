@@ -1,0 +1,36 @@
+# Render Blueprint for Holdfast. On render.com: New → Blueprint → pick this repository.
+# Step-by-step guide: docs/DEPLOY.md
+services:
+  - type: web
+    name: holdfast
+    runtime: node
+    plan: starter            # a paid plan is needed for the persistent disk below
+    region: singapore        # closest Render region to India; change if your users are elsewhere
+    buildCommand: node --version   # nothing to build or install
+    startCommand: node server.js
+    healthCheckPath: /api/healthz
+    autoDeployTrigger: checksPass  # redeploy after a push, once the GitHub tests pass
+    disk:
+      name: holdfast-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: DATA_DIR
+        value: /var/data
+      - key: PRACTICE_MONEY
+        value: "true"
+      # Render asks for these when you create the Blueprint:
+      - key: ADMIN_EMAILS
+        sync: false
+      - key: SMTP_HOST
+        sync: false
+      - key: SMTP_USER
+        sync: false
+      - key: SMTP_PASS
+        sync: false
+      - key: MAIL_FROM
+        sync: false
+      # PUBLIC_URL defaults to the onrender.com address. Set it when you add your own domain.
+      # Add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET under Environment to turn on Google sign-in.

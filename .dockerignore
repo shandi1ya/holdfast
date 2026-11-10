@@ -2,3 +2,6 @@
 data
 node_modules
 *.zip
+.git
+.github
+docs

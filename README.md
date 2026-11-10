@@ -1,111 +1,99 @@
-# Holdfast — milestone escrow for freelancers and clients
+<div align="center">
 
-*A holdfast is a clamp that grips work firmly in place. Holdfast does the same with money: it holds each payment firmly until the work is done.*
+<img src="docs/logo.svg" alt="" width="56" height="56">
 
-Holdfast stops two problems:
-- **Freelancers taking an advance and disappearing.** There is no advance. Money for each milestone is locked in escrow, and the freelancer places a small deposit that goes to the client if they abandon funded work.
-- **Clients ghosting after delivery.** If the client doesn't respond within the review window, payment releases automatically. The finished files stay locked until the client pays.
+# Holdfast
 
-## How to run it (no coding needed)
+**Milestone escrow for freelancers and clients, so neither side gets ghosted.**
 
-1. **Install Node.js 22 or newer** (one time). Go to https://nodejs.org, download the **LTS** version and install it with the default options.
-2. **Unzip** this folder anywhere, for example your Desktop.
-3. **Start it**
-   - **Windows:** double-click `start-windows.bat`
-   - **Mac:** right-click `start-mac.command` → Open (the first time macOS asks you to confirm)
-   - **Any computer:** open a terminal in this folder and type `node server.js`
-4. Open **http://localhost:3000** in your browser.
-5. Click **Log in**, then pick a demo account (password `demo123` for all of them). Use the account menu at the bottom left to switch between client, freelancer, arbitrator and admin, and see the same contract from each side.
-6. Use **+1 day / +1 week** on the demo clock to fast-forward. Review windows and inactivity limits take days, and the clock lets you watch auto-release and abandonment happen in seconds.
+[![CI](https://github.com/shandi1ya/holdfast/actions/workflows/ci.yml/badge.svg)](https://github.com/shandi1ya/holdfast/actions/workflows/ci.yml)
+![Node.js 22+](https://img.shields.io/badge/node-%E2%89%A522.5-2647D9)
+![Dependencies: none](https://img.shields.io/badge/dependencies-0-15803D)
 
-To stop the app, close the black window (or press Ctrl+C in it). To start over with fresh data, delete the `data` folder.
+[Run it locally](#run-it-locally) · [Deploy](docs/DEPLOY.md) · [API](docs/API.md) · [Security](SECURITY.md)
 
-**Putting it online for real users:** follow [DEPLOY.md](DEPLOY.md). In short: set PUBLIC_URL to your https address (demo mode then switches off by itself), add an email provider, and keep the `data` folder on a disk that survives restarts. Then run `node security-check.js --live https://your-address` and fix anything marked ✗.
+<img src="docs/screenshots/home.png" alt="Holdfast home page: a milestone strip showing money locked in escrow for the first milestone" width="860">
 
-## Turn on Google sign-in (optional, about 10 minutes)
+</div>
 
-The "Continue with Google" button works once you give Holdfast a free Google **client ID**. Only you can create one, because it's tied to your Google account.
+## The problem
 
-1. Go to **https://console.cloud.google.com** and sign in with your Google account.
-2. At the top, click the project picker → **New project**. Name it `Holdfast`, then **Create**, and make sure it's selected.
-3. In the left menu open **APIs & Services → OAuth consent screen** (Google may call it **Google Auth Platform → Branding**). Choose **External**, enter the app name `Holdfast`, your email as the support and developer contact, and save. While the app is in **Testing**, add your own Gmail (and any friends who'll try it) under **Audience → Test users**.
-4. Open **APIs & Services → Credentials** (or **Google Auth Platform → Clients**) → **Create credentials → OAuth client ID**.
-   - Application type: **Web application**
-   - **Authorized redirect URIs** → Add URI → `http://localhost:3000/auth/google/callback` (type it exactly)
-   - Click **Create**. Google shows a **Client ID** and a **Client secret**.
-5. In the Holdfast folder, make a copy of **`.env.example`** and name the copy **`.env`**. Open it in Notepad (or TextEdit) and paste the two values after the `=` signs:
-   ```
-   GOOGLE_CLIENT_ID=1234-abcd.apps.googleusercontent.com
-   GOOGLE_CLIENT_SECRET=GOCSPX-xxxxxxxx
-   ```
-6. Restart Holdfast. The black window now says **Google sign-in: ON**, and the button works.
+Freelance deals break in two ways. Freelancers take an advance and disappear. Clients receive the work and stop replying. Platforms usually protect one side by exposing the other.
 
-Keep the secret private: never share or upload the `.env` file. If you later put Holdfast online at a real address, set `PUBLIC_URL` in `.env` to that address and add `https://your-address/auth/google/callback` as another redirect URI in Google.
+Holdfast closes both gaps with rules that run on their own:
 
-How it stays secure: the server checks a random "state" value to block forged sign-ins. It then verifies Google's signed ID token: Google's signature, that it was made for *your* app, that it isn't expired, and that Google has verified the email. An existing account with the same email is linked automatically. New Google users choose client, freelancer or arbitrator before their account is created. The hosted demo page can't connect to Google, so there the button is shown greyed out.
+- **No advances.** Each milestone's money is locked in escrow before work starts, so the freelancer can see it is there.
+- **A deposit from the freelancer** (10% by default) goes to the client if the freelancer abandons funded work.
+- **Silence means approval.** If the client doesn't review a submission within the review window, the payment releases automatically.
+- **Locked deliverables.** The client sees previews; full files and links unlock only when the milestone is paid.
+- **A dispute ladder:** negotiation, then an automated evidence review, then an anonymous jury of arbitrators.
 
-## Try these scenarios
+## Screenshots
 
-| Scenario | Steps |
+| Client dashboard | Contract, waiting for review |
 |---|---|
-| Normal job | Client creates a contract → freelancer accepts → client funds milestone 1 → freelancer submits → client approves (and funds the next one) |
-| Client ghosts | Freelancer submits → switch to nobody and press **+1 week** → payment auto-releases; the client's trust score drops |
-| Freelancer abandons | Client funds a milestone → press **+1 week** with no check-ins → freelancer is removed, the client gets the escrow back plus the deposit → client reassigns the work to Kabir, who gets the handover pack |
-| Dispute | Client disputes a submission → both sides make offers → "Ask for evidence review" → reject it to send it to the jury → log in as Meera (arbitrator) and vote |
-| Tamper-proof log | Open any contract → Records → Activity log → **Verify chain** |
+| <img src="docs/screenshots/dashboard.png" alt="Client dashboard with a 'Your turn' action and one active contract" width="420"> | <img src="docs/screenshots/contract.png" alt="Contract page showing where the money is, the submitted milestone and the review countdown" width="420"> |
+| **Dark theme, freelancer's view** | **Mobile** |
+| <img src="docs/screenshots/contract-dark.png" alt="The same contract in dark theme from the freelancer's side" width="420"> | <img src="docs/screenshots/mobile.png" alt="Client dashboard on a phone" width="200"> |
 
-## What's inside
+## Features
 
-| File | What it is |
+| Area | What it does |
 |---|---|
-| `public/core.js` | **The rules.** Escrow, deposits, timers, disputes, juries, reputation, reviews, accounts, the hash-chained log. The same file runs on the server and in the browser demo. |
-| `server.js` | **The backend.** Serves the site and API, secure cookies, CSRF and rate limits, security headers, live updates, file downloads, PDF records, email, backups, Google sign-in. |
-| `lib/db.js` | SQLite database (`data/holdfast.db`), saving only what changed; daily backups. |
-| `lib/files.js` | Upload storage on disk with type checks and optional ClamAV virus scanning. |
-| `lib/mailer.js` | Sends email through any SMTP provider, with retries. |
-| `lib/pdf.js` | Makes the downloadable PDF contract record. |
-| `lib/logger.js` | Log files in `data/logs`, plus alerts to Slack/Discord/Teams. |
-| `lib/ai.js` | Optional AI summary of dispute evidence (advisory only). |
-| `google.js` | Google sign-in: redirect, code exchange, signature checks. |
-| `public/ui.js`, `index.html`, `styles.css`, `theme.js` | **The frontend.** |
-| `.env.example` | Every setting, explained. Copy it to `.env`. |
-| `API.md`, `DEPLOY.md` | The API reference and the guide to going live. |
-| `SECURITY.md`, `security-check.js` | The security checklist and the one command that checks all of it: `node security-check.js` |
-| `Dockerfile` | For hosts that run containers. |
-| `test*.js` | Automated checks, including attack tests (`test-security.js`). Run `npm test` (or each file with `node`). |
+| **Escrow rules** | Milestones funded in order, the fund-next rule, "done when" checklists, revision rounds, review windows, cancellation fee, heartbeat check-ins and abandonment, handover packs |
+| **Disputes** | Offers and counter-offers, a rule-based evidence review explained point by point, random conflict-checked juries with a median vote, optional AI summary of the evidence |
+| **Reputation** | Two-sided trust scores: freelancers on on-time rate and abandonments, clients on approval speed and ghosting; reviews after each contract |
+| **Accounts** | Email + password or Google sign-in, email confirmation, password reset, device list, account lockout, data export, account deletion |
+| **Records** | A SHA-256 hash-chained activity log anyone can verify, PDF and JSON contract records |
+| **Live app** | Pages update on their own (server-sent events), messages with attachments and read receipts, in-app and email notifications |
+| **Operations** | SQLite with verified daily backups, upload checks and optional ClamAV scanning, rate limits, security headers, logs and alerts, admin console |
 
-No extra packages are needed; everything uses what comes with Node.js 22.
+## Run it locally
 
-## What the backend does
+You need [Node.js 22.5 or newer](https://nodejs.org). There is nothing to install: Holdfast uses no npm packages.
 
-- **Accounts:** email + password (8+ characters, common passwords refused) or Google; email confirmation; forgot/reset password by email; change name, email and password; see and sign out other devices; lock after 5 wrong passwords for 15 minutes; download your data; delete your account.
-- **Sessions:** a random token in an HttpOnly, SameSite cookie, stored only as a hash; 30 days idle, 90 days at most.
-- **Contracts:** explicit "I agree" with a recorded fingerprint of the exact terms; change requests (add, edit or remove unfunded milestones, extend a deadline) that both sides must accept; search, filters and pages; reviews after a contract ends.
-- **Disputes:** random, conflict-checked, anonymous juries with a 7-day deadline; jurors can step aside; optional AI evidence summary.
-- **Safety:** report people or contracts, block people, admin console (reports, disputes, people, suspensions).
-- **Messages:** attachments and "Seen" receipts; notifications in the app and grouped emails, with per-type email settings.
-- **Live updates:** pages refresh by themselves when the other side does something.
-- **Records:** PDF and JSON contract records with the log verification result.
-- **Operations:** SQLite with daily backups, upload checks and virus scanning, rate limits, security headers, logs and alerts, a health check at `/api/healthz`, graceful shutdown.
+```bash
+git clone https://github.com/shandi1ya/holdfast.git
+cd holdfast
+npm start
+```
 
-## The rules, in one place
+Open http://localhost:3000, click **Log in** and pick a demo account (password `demo123`). The demo clock in the sidebar fast-forwards days, so you can watch auto-release and abandonment happen.
 
-- Milestones are funded **in order**, into escrow, **before** work starts.
-- **Fund-next rule:** a milestone's payment is released only once the next milestone is funded (or the client chooses to end the contract and pays the agreed cancellation fee).
-- **"Done when" checklists** and a fixed number of **revision rounds** are agreed up front.
-- **Review window** (default 7 days): client silence means auto-release.
-- **Locked deliverables:** the client sees previews; full files and links unlock only on payment.
-- **Freelancer deposit** (default 10%): returned at the end, forfeited to the client if the freelancer abandons funded work. Waived for freelancers with 3+ clean completions.
-- **Heartbeat** (default 7 days): a warning at half-time, removal at the limit. For the client: if they leave the next milestone unfunded that long, the freelancer can close the contract and collect the cancellation fee.
-- **Handover pack:** all check-ins pass to the next freelancer.
-- **Dispute ladder:** negotiation → automated evidence review (rule-based, explained point by point) → jury of arbitrators (median vote) → split payout.
-- **Two-sided reputation:** freelancers are scored on on-time rate, completions and abandonments; clients on approval speed, ignored reviews and ghosting.
-- **Tamper-evident log:** every event is SHA-256 hash-chained.
+On Windows or macOS without a terminal, double-click `start-windows.bat` or `start-mac.command`. [docs/SETUP.md](docs/SETUP.md) walks through every step, plus Google sign-in and scenarios to try.
 
-## Before this handles real money
+## Tests and security check
 
-Everything except real payments is built. The wallet still holds practice money. Before real money moves:
-1. **A licensed escrow/payment partner.** In India, platforms must keep escrow funds with a licensed bank or payment aggregator (e.g. Cashfree Escrow, Castler). The wallet calls in `core.js` (`txn`) are where their API plugs in.
-2. **KYC** for users who send or receive money, as the payment partner requires.
-3. **Legal terms and a privacy policy** that make the deposit, auto-release, cancellation fee and arbitration enforceable. Talk to a lawyer.
-4. **A professional security review** of the deployed site.
+```bash
+npm test            # 5 suites: rules, features, Google sign-in, attack tests, live API
+npm run security    # the security checklist plus every test
+node security-check.js --live https://your-address   # check a deployed site from outside
+```
+
+GitHub Actions runs both on every push and pull request.
+
+## How it's built
+
+```
+server.js          HTTP server, API, sessions, CSRF, rate limits, headers, live updates
+public/core.js     the rules engine, shared by the server and the in-browser demo
+public/ui.js       the single-page frontend (no framework)
+lib/               database (node:sqlite), files, mail (SMTP), PDF, logs, AI summary
+google.js          Google sign-in with ID-token signature checks
+test*.js           test suites; security-check.js runs the whole checklist
+docs/              setup, deployment, API reference, design notes, screenshots
+```
+
+Everything runs on the Node.js standard library, so there are no dependencies to audit or update.
+
+## Deploy
+
+[docs/DEPLOY.md](docs/DEPLOY.md) covers Render (a ready `render.yaml` is included), Railway, a Linux server and Docker. Demo mode switches itself off once the site has a real address.
+
+## Status
+
+Holdfast is a complete working product with **practice money**. Before it handles real payments it needs a licensed escrow or payment partner, KYC, terms of service written with a lawyer, and a professional security review. See [SECURITY.md](SECURITY.md).
+
+## License
+
+Copyright © 2026 shandi1ya. All rights reserved. See [LICENSE](LICENSE).

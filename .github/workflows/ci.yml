@@ -1,0 +1,29 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Tests and security check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # the security check scans the whole Git history for leaked keys
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Run test suites
+        run: npm test
+
+      - name: Run security check
+        run: node security-check.js

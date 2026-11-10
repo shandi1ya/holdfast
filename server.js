@@ -10,7 +10,7 @@
  * - Sends live updates to open pages, makes PDF contract records, takes daily database backups
  * - Google sign-in, virus scanning and AI dispute summaries turn on when configured
  *
- * Every setting lives in a .env file — see .env.example and DEPLOY.md.
+ * Every setting lives in a .env file — see .env.example and docs/DEPLOY.md.
  * Uses only what comes with Node.js 22+ — nothing to install.
  */
 const http = require('http');
@@ -42,6 +42,9 @@ function loadEnv(file) {
 loadEnv(process.env.ENV_FILE || path.join(__dirname, '.env'));
 const env = process.env;
 const bool = (v, d) => (v === undefined || v === '' ? d : /^(1|true|yes|on)$/i.test(v));
+// On Render or Railway, use the address the host gives the site when PUBLIC_URL isn't set.
+const ON_PAAS = !!(env.RENDER || env.RAILWAY_ENVIRONMENT);
+const PUBLIC_URL = env.PUBLIC_URL || env.RENDER_EXTERNAL_URL || (env.RAILWAY_PUBLIC_DOMAIN ? 'https://' + env.RAILWAY_PUBLIC_DOMAIN : '');
 
 const CFG = {
   port: Number(env.PORT) || 3000,
@@ -49,10 +52,10 @@ const CFG = {
   dataDir: path.resolve(env.DATA_DIR || path.join(__dirname, 'data')),
   // Demo mode (demo accounts, demo clock, on-screen mailbox) is on by default only on your own computer.
   // Online (PUBLIC_URL set to a real address) it is off unless you turn it on.
-  demo: bool(env.DEMO_MODE, !env.PUBLIC_URL || /^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/.test(env.PUBLIC_URL)),
+  demo: bool(env.DEMO_MODE, !PUBLIC_URL || /^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/.test(PUBLIC_URL)),
   practiceMoney: bool(env.PRACTICE_MONEY, true),
   adminEmails: (env.ADMIN_EMAILS || '').split(',').map((s) => s.trim()).filter(Boolean),
-  trustProxy: bool(env.TRUST_PROXY, false),
+  trustProxy: bool(env.TRUST_PROXY, ON_PAAS),
   maxUploadMb: Number(env.MAX_UPLOAD_MB) || 10,
   backupKeep: Number(env.BACKUP_KEEP) || 14,
   certFile: env.HTTPS_CERT_FILE || '', keyFile: env.HTTPS_KEY_FILE || '',
@@ -66,7 +69,7 @@ const CFG = {
   alertWebhook: env.ALERT_WEBHOOK_URL || ''
 };
 const HTTPS_ON = !!(CFG.certFile && CFG.keyFile);
-CFG.publicUrl = (env.PUBLIC_URL || (HTTPS_ON ? 'https' : 'http') + '://localhost:' + CFG.port).replace(/\/$/, '');
+CFG.publicUrl = (PUBLIC_URL || (HTTPS_ON ? 'https' : 'http') + '://localhost:' + CFG.port).replace(/\/$/, '');
 const SECURE_COOKIE = CFG.publicUrl.startsWith('https://');
 const PUBLIC_ORIGIN = new URL(CFG.publicUrl).origin;
 const GOOGLE_ON = !!(CFG.googleId && CFG.googleSecret);
@@ -471,7 +474,7 @@ server.listen(CFG.port, CFG.host, () => {
   if (!CFG.demo && !SECURE_COOKIE) warn.push('PUBLIC_URL is not https://. Put the site behind HTTPS before real users sign in.');
   if (!CFG.demo && !CFG.adminEmails.length) warn.push('ADMIN_EMAILS is empty: nobody can open the admin console.');
   try { if (fs.existsSync(path.join(__dirname, '.env')) && (fs.statSync(path.join(__dirname, '.env')).mode & 0o077)) { fs.chmodSync(path.join(__dirname, '.env'), 0o600); } } catch (e) { warn.push('Could not make .env private. Run: chmod 600 .env'); }
-  if (process.getuid && process.getuid() === 0) warn.push('Running as the root user. Use a normal account (see DEPLOY.md) so a bug can\'t touch the whole server.');
+  if (process.getuid && process.getuid() === 0) warn.push('Running as the root user. Use a normal account (see docs/DEPLOY.md) so a bug can\'t touch the whole server.');
   if (CFG.demo && !/localhost|127\.0\.0\.1/.test(CFG.publicUrl)) warn.push('DEMO_MODE is on for a public address: anyone can log in to the demo accounts.');
   if (CFG.practiceMoney && !CFG.demo) warn.push('PRACTICE_MONEY is on: users can add pretend money. Real payments are not built yet.');
   console.log('');
