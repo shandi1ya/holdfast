@@ -1,0 +1,491 @@
+/*
+ * Holdfast server.
+ * Run it with:  node server.js     then open  http://localhost:3000
+ *
+ * What it does
+ * - Serves the website from the "public" folder and answers /api/... using the rules in public/core.js
+ * - Saves everything in an SQLite database (data/holdfast.db) and uploaded files in data/files
+ * - Keeps you signed in with a secure, HttpOnly cookie; protects against cross-site requests (CSRF)
+ * - Sends email (verification, password reset, notifications) through any SMTP provider
+ * - Sends live updates to open pages, makes PDF contract records, takes daily database backups
+ * - Google sign-in, virus scanning and AI dispute summaries turn on when configured
+ *
+ * Every setting lives in a .env file — see .env.example and DEPLOY.md.
+ * Uses only what comes with Node.js 22+ — nothing to install.
+ */
+const http = require('http');
+const https = require('https');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const { createApp, emptyStore } = require('./public/core.js');
+const google = require('./google.js');
+const dbLib = require('./lib/db.js');
+const { createFileStore } = require('./lib/files.js');
+const { createMailer } = require('./lib/mailer.js');
+const { contractPdf } = require('./lib/pdf.js');
+const { createLogger } = require('./lib/logger.js');
+const ai = require('./lib/ai.js');
+
+// Everything this program creates (database, uploads, backups, logs) is readable only by the account running it
+process.umask(0o077);
+
+/* ---------- settings (.env file; real environment variables win) ---------- */
+function loadEnv(file) {
+  try {
+    fs.readFileSync(file, 'utf8').split(/\r?\n/).forEach((line) => {
+      const m = line.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*?)\s*$/);
+      if (m && !line.trim().startsWith('#') && process.env[m[1]] === undefined) process.env[m[1]] = m[2].replace(/^["']|["']$/g, '');
+    });
+  } catch (e) { /* no .env file: that's fine */ }
+}
+loadEnv(process.env.ENV_FILE || path.join(__dirname, '.env'));
+const env = process.env;
+const bool = (v, d) => (v === undefined || v === '' ? d : /^(1|true|yes|on)$/i.test(v));
+
+const CFG = {
+  port: Number(env.PORT) || 3000,
+  host: env.HOST || '0.0.0.0',
+  dataDir: path.resolve(env.DATA_DIR || path.join(__dirname, 'data')),
+  // Demo mode (demo accounts, demo clock, on-screen mailbox) is on by default only on your own computer.
+  // Online (PUBLIC_URL set to a real address) it is off unless you turn it on.
+  demo: bool(env.DEMO_MODE, !env.PUBLIC_URL || /^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/.test(env.PUBLIC_URL)),
+  practiceMoney: bool(env.PRACTICE_MONEY, true),
+  adminEmails: (env.ADMIN_EMAILS || '').split(',').map((s) => s.trim()).filter(Boolean),
+  trustProxy: bool(env.TRUST_PROXY, false),
+  maxUploadMb: Number(env.MAX_UPLOAD_MB) || 10,
+  backupKeep: Number(env.BACKUP_KEEP) || 14,
+  certFile: env.HTTPS_CERT_FILE || '', keyFile: env.HTTPS_KEY_FILE || '',
+  googleId: env.GOOGLE_CLIENT_ID || '', googleSecret: env.GOOGLE_CLIENT_SECRET || '',
+  smtp: {
+    host: env.SMTP_HOST || '', port: Number(env.SMTP_PORT) || (bool(env.SMTP_SECURE, false) ? 465 : 587),
+    secure: bool(env.SMTP_SECURE, Number(env.SMTP_PORT) === 465), user: env.SMTP_USER || '', pass: env.SMTP_PASS || '',
+    from: env.MAIL_FROM || ('Holdfast <' + (env.SMTP_USER || 'no-reply@localhost') + '>'), allowPlain: bool(env.SMTP_ALLOW_PLAIN, false)
+  },
+  aiKey: env.ANTHROPIC_API_KEY || '', aiModel: env.ANTHROPIC_MODEL || 'claude-sonnet-5-5',
+  alertWebhook: env.ALERT_WEBHOOK_URL || ''
+};
+const HTTPS_ON = !!(CFG.certFile && CFG.keyFile);
+CFG.publicUrl = (env.PUBLIC_URL || (HTTPS_ON ? 'https' : 'http') + '://localhost:' + CFG.port).replace(/\/$/, '');
+const SECURE_COOKIE = CFG.publicUrl.startsWith('https://');
+const PUBLIC_ORIGIN = new URL(CFG.publicUrl).origin;
+const GOOGLE_ON = !!(CFG.googleId && CFG.googleSecret);
+const REDIRECT_URI = CFG.publicUrl + '/auth/google/callback';
+const PUBLIC_DIR = path.join(__dirname, 'public');
+const MAX_BODY = Math.ceil(CFG.maxUploadMb * 1024 * 1024 * 1.4) + 64 * 1024; // base64 makes files ~33% bigger
+const COOKIE = SECURE_COOKIE ? '__Host-hf_session' : 'hf_session';
+const MAX_JSON = 200 * 1024; // forms are small; only file uploads may be bigger
+
+/* ---------- start-up safety checks ---------- */
+const NODE_MAJOR = Number(process.versions.node.split('.')[0]);
+if (NODE_MAJOR < 22) { console.error('Holdfast needs Node.js 22 or newer (you have ' + process.version + '). Download the LTS version from https://nodejs.org'); process.exit(1); }
+try { fs.mkdirSync(CFG.dataDir, { recursive: true, mode: 0o700 }); fs.chmodSync(CFG.dataDir, 0o700); } catch (e) { /* reported when the database opens */ }
+
+/* ---------- logging, database, files, email ---------- */
+const logger = createLogger(path.join(CFG.dataDir, 'logs'), { webhook: CFG.alertWebhook });
+const log = logger.log;
+const db = dbLib.open(CFG.dataDir, emptyStore, log);
+const store = db.store;
+const files = createFileStore(path.join(CFG.dataDir, 'files'), log);
+const moved = files.migrate(store);
+if (moved) log('info', 'Moved ' + moved + ' uploaded files out of the database onto disk');
+const mailer = createMailer(CFG.smtp, log);
+// lock down files made by older versions too
+(function lockDown(dir, depth) {
+  try {
+    fs.readdirSync(dir, { withFileTypes: true }).forEach((d) => {
+      const p = path.join(dir, d.name);
+      if (d.isDirectory()) { fs.chmodSync(p, 0o700); if (depth < 3) lockDown(p, depth + 1); } else fs.chmodSync(p, 0o600);
+    });
+  } catch (e) { /* not ours to change */ }
+})(CFG.dataDir, 0);
+
+/* ---------- live updates (Server-Sent Events) ---------- */
+const streams = new Map(); // userId -> Set(res)
+const pendingPush = new Set();
+let pushTimer = null;
+function onChange(ids) {
+  ids.forEach((id) => pendingPush.add(id));
+  if (!pushTimer) pushTimer = setTimeout(flushPush, 250);
+}
+function flushPush() {
+  pushTimer = null;
+  pendingPush.forEach((id) => (streams.get(id) || []).forEach((res) => { try { res.write('event: change\ndata: {}\n\n'); } catch (e) { /* closed */ } }));
+  pendingPush.clear();
+}
+
+const app = createApp(store, {
+  randomId: () => crypto.randomBytes(12).toString('hex'),
+  // scrypt, a deliberately slow password hash. Newer passwords ("s2$" salts) use stronger settings (~100 ms each).
+  hashPassword: (pw, salt) => crypto.scryptSync(String(pw).slice(0, 1024), salt, 32, String(salt).startsWith('s2$') ? { N: 32768, r: 8, p: 1, maxmem: 64 * 1024 * 1024 } : {}).toString('hex'),
+  safeEqual: (a, b) => { const x = Buffer.from(String(a)), y = Buffer.from(String(b)); return x.length === y.length && crypto.timingSafeEqual(x, y); },
+  maxFileBytes: CFG.maxUploadMb * 1024 * 1024,
+  publicUrl: CFG.publicUrl,
+  demo: CFG.demo,
+  practiceMoney: CFG.practiceMoney,
+  adminEmails: CFG.adminEmails,
+  googleEnabled: GOOGLE_ON,
+  aiEnabled: !!CFG.aiKey,
+  fileStore: files,
+  sendEmail: mailer ? (msg) => mailer.send(msg) : (CFG.demo ? null : (msg) => log('warn', 'Email not sent because SMTP is not set up', { to: msg.to, subject: msg.subject })),
+  onChange,
+  onError: (e) => log('error', 'Unexpected error in the rules engine', { error: e.message, stack: String(e.stack || '').split('\n').slice(0, 4).join(' | ') })
+});
+if (app.seedDemo()) log('info', 'Created demo accounts (password demo123): client@demo.in, freelancer@demo.in, freelancer2@demo.in, arbitrator@demo.in, admin@demo.in');
+function save() { try { db.save(); } catch (e) { log('error', 'Could not save the database', { error: e.message }); } }
+save();
+
+/* ---------- helpers ---------- */
+function clientIp(req) {
+  if (CFG.trustProxy && req.headers['x-forwarded-for']) return String(req.headers['x-forwarded-for']).split(',')[0].trim();
+  return req.socket.remoteAddress || '';
+}
+function parseCookies(req) {
+  const out = {};
+  String(req.headers.cookie || '').split(';').forEach((p) => { const i = p.indexOf('='); if (i > 0) out[p.slice(0, i).trim()] = decodeURIComponent(p.slice(i + 1).trim()); });
+  return out;
+}
+function sessionCookie(token) {
+  const base = COOKIE + '=' + (token || '') + '; Path=/; HttpOnly; SameSite=Lax' + (SECURE_COOKIE ? '; Secure' : '');
+  return token ? base + '; Max-Age=' + 90 * 86400 : base + '; Max-Age=0';
+}
+
+const CSP = [
+  "default-src 'self'", "script-src 'self'", "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+  "font-src 'self' https://fonts.gstatic.com", "img-src 'self' data: blob:", "media-src 'self' blob:", "connect-src 'self'",
+  "frame-src 'self' blob:", "object-src 'none'", "base-uri 'self'", "form-action 'self' https://accounts.google.com", "frame-ancestors 'none'"
+].join('; ');
+function securityHeaders(res) {
+  res.setHeader('Content-Security-Policy', CSP);
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()');
+  if (SECURE_COOKIE) res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+}
+function sendJson(res, status, obj, extra) {
+  res.writeHead(status, Object.assign({ 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, extra || {}));
+  res.end(JSON.stringify(obj));
+}
+function redirect(res, where, extra) { res.writeHead(302, Object.assign({ Location: where, 'Cache-Control': 'no-store' }, extra || {})); res.end(); }
+function attachmentName(name) {
+  const ascii = String(name).replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_');
+  return 'filename="' + ascii + '"; filename*=UTF-8\'\'' + encodeURIComponent(name);
+}
+
+/* ---------- rate limits (per IP, fixed windows) ---------- */
+const buckets = new Map();
+function limited(key, max, windowMs) {
+  const t = Date.now();
+  let b = buckets.get(key);
+  if (!b || b.reset < t) { b = { n: 0, reset: t + windowMs }; buckets.set(key, b); }
+  b.n++;
+  return b.n > max ? Math.ceil((b.reset - t) / 1000) : 0;
+}
+setInterval(() => { const t = Date.now(); for (const [k, b] of buckets) if (b.reset < t) buckets.delete(k); }, 60000).unref();
+const AUTH_ROUTES = /^\/api\/(login|register|password|verify|auth|google)/;
+
+/* ---------- static files ---------- */
+const MIME = {
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json', '.txt': 'text/plain; charset=utf-8',
+  '.webmanifest': 'application/manifest+json'
+};
+const staticCache = new Map();
+function serveStatic(req, res) {
+  let p;
+  try { p = decodeURIComponent(req.url.split('?')[0]); } catch (e) { res.writeHead(400); return res.end('Bad request'); }
+  if (p === '/') p = '/index.html';
+  const file = path.normalize(path.join(PUBLIC_DIR, p));
+  if (!file.startsWith(PUBLIC_DIR + path.sep)) { res.writeHead(403); return res.end('Forbidden'); }
+  fs.stat(file, (err, st) => {
+    if (err || !st.isFile()) {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      return res.end('Not found');
+    }
+    const etag = '"' + st.size.toString(36) + '-' + st.mtimeMs.toString(36) + '"';
+    if (req.headers['if-none-match'] === etag) { res.writeHead(304); return res.end(); }
+    let data = staticCache.get(file + etag);
+    if (!data) { data = fs.readFileSync(file); staticCache.set(file + etag, data); }
+    res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache', ETag: etag, 'Content-Length': data.length });
+    res.end(req.method === 'HEAD' ? undefined : data);
+  });
+}
+
+/* ---------- Google sign-in ---------- */
+const oauthStates = new Map(); // state -> { nonce, exp }  (protects against forged callbacks)
+async function handleGoogle(req, res, ctx) {
+  const url = new URL(req.url, CFG.publicUrl);
+  if (!GOOGLE_ON) return redirect(res, '/#login');
+  if (url.pathname === '/auth/google') {
+    for (const [k, v] of oauthStates) if (v.exp < Date.now()) oauthStates.delete(k);
+    if (oauthStates.size > 5000) return redirect(res, '/#gerror-failed');
+    const state = crypto.randomBytes(16).toString('hex');
+    const nonce = crypto.randomBytes(16).toString('hex');
+    oauthStates.set(state, { nonce, exp: Date.now() + 10 * 60 * 1000 });
+    return redirect(res, google.authUrl({ clientId: CFG.googleId, redirectUri: REDIRECT_URI, state, nonce }));
+  }
+  if (url.pathname === '/auth/google/callback') {
+    const state = url.searchParams.get('state');
+    const saved = state && oauthStates.get(state);
+    oauthStates.delete(state);
+    if (url.searchParams.get('error')) return redirect(res, '/#gerror-cancelled');
+    if (!saved || saved.exp < Date.now()) return redirect(res, '/#gerror-expired');
+    try {
+      const idToken = await google.exchangeCode({ code: url.searchParams.get('code'), clientId: CFG.googleId, clientSecret: CFG.googleSecret, redirectUri: REDIRECT_URI });
+      const profile = google.verifyIdToken(idToken, { keys: await google.googleKeys(), clientId: CFG.googleId, nonce: saved.nonce });
+      const r = app.googleSignIn(profile, ctx);
+      save();
+      return redirect(res, '/#g-' + r.code);
+    } catch (e) {
+      log('warn', 'Google sign-in failed', { error: e.message });
+      return redirect(res, '/#gerror-failed');
+    }
+  }
+  res.writeHead(404); res.end('Not found');
+}
+
+/* ---------- API ---------- */
+function readBody(req, res, cb) {
+  let size = 0;
+  const limit = req.url.split('?')[0] === '/api/files' ? MAX_BODY : MAX_JSON;
+  const chunks = [];
+  req.on('data', (c) => {
+    size += c.length;
+    if (size > limit) { if (!res.headersSent) sendJson(res, 413, { error: limit === MAX_JSON ? 'That is too long.' : 'That is too large. Files can be up to ' + CFG.maxUploadMb + ' MB.' }); req.destroy(); return; }
+    chunks.push(c);
+  });
+  req.on('end', () => {
+    if (res.writableEnded) return;
+    if (!chunks.length) return cb({});
+    let parsed;
+    try { parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch (e) { return sendJson(res, 400, { error: 'Invalid JSON' }); }
+    cb(parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {});
+  });
+}
+
+function handleApi(req, res, ctx) {
+  const url = new URL(req.url, CFG.publicUrl);
+  const cookies = parseCookies(req);
+  const auth = req.headers.authorization || '';
+  const bearer = auth.startsWith('Bearer ') ? auth.slice(7) : null;
+  const cookieToken = cookies[COOKIE] || null;
+  const token = bearer || cookieToken;
+  const browser = req.headers['x-holdfast'] === '1';   // our own pages; other API clients send "X-Holdfast: api" and get a token back
+
+  // CSRF: every change must carry the X-Holdfast header (other websites can't add it without our permission)
+  // and, when the browser says where it came from, come from our own site.
+  if (req.method !== 'GET' && req.method !== 'HEAD' && !bearer) {
+    const origin = req.headers.origin;
+    if (!req.headers['x-holdfast'] || (origin && origin !== PUBLIC_ORIGIN && !sameHost(origin, req))) {
+      return sendJson(res, 403, { error: 'This request was blocked because it did not come from the Holdfast website.' });
+    }
+  }
+
+  // rate limits
+  const ip = ctx.ip;
+  let wait = limited('all:' + ip, 600, 60000);
+  if (!wait && req.method === 'POST' && AUTH_ROUTES.test(url.pathname)) wait = limited('auth:' + ip, 30, 10 * 60000);
+  if (!wait && req.method === 'POST' && url.pathname === '/api/files') wait = limited('up:' + ip, 60, 10 * 60000);
+  if (!wait && req.method === 'POST' && /^\/api\/(account|reports)/.test(url.pathname)) wait = limited('acct:' + ip, 60, 10 * 60000);
+  if (!wait && url.pathname === '/api/users/lookup') wait = limited('look:' + ip, 60, 10 * 60000);
+  if (wait) return sendJson(res, 429, { error: 'Too many requests. Please wait ' + wait + ' seconds and try again.' }, { 'Retry-After': String(wait) });
+
+  if (url.pathname === '/api/healthz') return sendJson(res, 200, { ok: true, db: db.kind });
+
+  // live updates
+  if (url.pathname === '/api/events' && req.method === 'GET') {
+    const uid = app.userIdFor(token);
+    if (!uid) return sendJson(res, 401, { error: 'Please log in' });
+    res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
+    res.write('retry: 5000\nevent: hello\ndata: {}\n\n');
+    if (!streams.has(uid)) streams.set(uid, new Set());
+    const set = streams.get(uid);
+    if (set.size >= 10) { const first = set.values().next().value; set.delete(first); try { first.end(); } catch (e) { /* closed */ } }
+    set.add(res);
+    const ping = setInterval(() => { try { res.write(': ping\n\n'); } catch (e) { /* closed */ } }, 25000);
+    req.on('close', () => { clearInterval(ping); set.delete(res); if (!set.size) streams.delete(uid); });
+    return;
+  }
+
+  // file download: /api/files/<id>/raw  (checks permission through the rules engine first)
+  let m = url.pathname.match(/^\/api\/files\/([a-z0-9]+)\/raw$/i);
+  if (m && req.method === 'GET') {
+    const r = app.handle('GET', '/api/files/' + m[1], {}, token, ctx);
+    if (r.status !== 200) return sendJson(res, r.status, r.body);
+    const f = r.body.file;
+    const inline = url.searchParams.get('inline') === '1' && /^(image\/(png|jpeg|gif|webp)|application\/pdf|video\/mp4|text\/plain)/.test(f.type);
+    const headers = {
+      'Content-Type': f.type || 'application/octet-stream', 'Cache-Control': 'private, no-store',
+      'Content-Disposition': (inline ? 'inline; ' : 'attachment; ') + attachmentName(f.name),
+      'Content-Security-Policy': "default-src 'none'; img-src 'self'; media-src 'self'; style-src 'unsafe-inline'; sandbox"
+    };
+    if (f.onDisk) {
+      const p = files.path(f.id);
+      if (!p) return sendJson(res, 404, { error: 'The file is missing from storage' });
+      headers['Content-Length'] = fs.statSync(p).size;
+      res.writeHead(200, headers);
+      return fs.createReadStream(p).pipe(res);
+    }
+    const buf = Buffer.from(f.data || '', 'base64');
+    headers['Content-Length'] = buf.length;
+    res.writeHead(200, headers);
+    return res.end(buf);
+  }
+
+  // contract record downloads
+  m = url.pathname.match(/^\/api\/contracts\/([a-z0-9]+)\/export\.(pdf|json)$/i);
+  if (m && req.method === 'GET') {
+    const r = app.handle('GET', '/api/contracts/' + m[1] + '/export', {}, token, ctx);
+    if (r.status !== 200) return sendJson(res, r.status, r.body);
+    const slug = String(r.body.contract.title).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 50) || 'contract';
+    const body = m[2] === 'pdf' ? contractPdf(r.body) : Buffer.from(JSON.stringify(r.body, null, 2));
+    res.writeHead(200, {
+      'Content-Type': m[2] === 'pdf' ? 'application/pdf' : 'application/json; charset=utf-8', 'Cache-Control': 'private, no-store',
+      'Content-Disposition': 'attachment; ' + attachmentName('holdfast-' + slug + '.' + m[2]), 'Content-Length': body.length
+    });
+    return res.end(body);
+  }
+  if (url.pathname === '/api/account/export.json' && req.method === 'GET') {
+    const r = app.handle('GET', '/api/account/export', {}, token, ctx);
+    if (r.status !== 200) return sendJson(res, r.status, r.body);
+    const body = Buffer.from(JSON.stringify(r.body, null, 2));
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'private, no-store', 'Content-Disposition': 'attachment; filename="holdfast-my-data.json"', 'Content-Length': body.length });
+    return res.end(body);
+  }
+
+  readBody(req, res, (body) => {
+    const t0 = Date.now();
+    const result = app.handle(req.method, req.url, body, token, ctx);
+    const extra = {};
+    // Browsers get the session as an HttpOnly cookie rather than a token they could leak
+    if (result.status === 200 && result.body && typeof result.body.token === 'string') {
+      extra['Set-Cookie'] = sessionCookie(result.body.token);
+      if (browser) { result.body = Object.assign({}, result.body); delete result.body.token; result.body.cookie = true; }
+    }
+    if (result.status === 200 && /^\/api\/(logout|account\/delete)/.test(url.pathname) && cookieToken) extra['Set-Cookie'] = sessionCookie(null);
+    if (result.status === 401 && cookieToken && !bearer) extra['Set-Cookie'] = sessionCookie(null);
+    if (req.method !== 'GET' || result.status === 200) save();
+    sendJson(res, result.status, result.body, extra);
+    if (result.status >= 500) log('error', 'API error', { path: url.pathname, status: result.status });
+    else log('debug', req.method + ' ' + url.pathname, { req: 1, status: result.status, ms: Date.now() - t0 });
+  });
+}
+function sameHost(origin, req) { try { return new URL(origin).host === req.headers.host; } catch (e) { return false; } }
+
+/* ---------- server ---------- */
+function onRequest(req, res) {
+  securityHeaders(res);
+  // HTTPS everywhere: behind a proxy, send anyone who arrived over plain http to the https address
+  if (SECURE_COOKIE && CFG.trustProxy && String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim() === 'http') {
+    res.writeHead(301, { Location: CFG.publicUrl + (req.url.startsWith('/') ? req.url : '/') }); return res.end();
+  }
+  const ctx = { ip: clientIp(req), ua: String(req.headers['user-agent'] || '').slice(0, 200) };
+  try {
+    if (req.url.startsWith('/auth/google')) {
+      const wait = limited('auth:' + ctx.ip, 30, 10 * 60000);
+      if (wait) { res.writeHead(429, { 'Retry-After': String(wait) }); return res.end('Too many requests'); }
+      return handleGoogle(req, res, ctx);
+    }
+    if (req.url.startsWith('/api/')) return handleApi(req, res, ctx);
+    if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405); return res.end(); }
+    return serveStatic(req, res);
+  } catch (e) {
+    log('error', 'Request failed', { error: e.message, path: req.url });
+    if (!res.headersSent) sendJson(res, 500, { error: 'Something went wrong on our side. Please try again.' });
+  }
+}
+const server = HTTPS_ON
+  ? https.createServer({ cert: fs.readFileSync(CFG.certFile), key: fs.readFileSync(CFG.keyFile) }, onRequest)
+  : http.createServer(onRequest);
+server.headersTimeout = 30000;
+server.requestTimeout = 120000;
+
+/* ---------- background jobs ---------- */
+const jobs = [];
+// timers (auto-release, inactivity, reminders, juries) run every 30 seconds with no one online
+jobs.push(setInterval(() => { try { app.tick(); } catch (e) { log('error', 'Timer job failed', { error: e.message }); } save(); }, 30000));
+// email digests
+jobs.push(setInterval(() => { try { app.flushEmails(); save(); } catch (e) { log('error', 'Email job failed', { error: e.message }); } }, 60000));
+// daily backups (and one at start-up)
+const BACKUP_DIR = path.join(CFG.dataDir, 'backups');
+function backup() {
+  try {
+    save();
+    const f = db.backup(BACKUP_DIR);
+    // prove the copy can actually be restored before trusting it
+    if (db.kind === 'sqlite') {
+      const { DatabaseSync } = require('node:sqlite');
+      const check = new DatabaseSync(f, { readOnly: true });
+      const res = check.prepare('PRAGMA integrity_check').get();
+      check.close();
+      if (!res || Object.values(res)[0] !== 'ok') throw new Error('the backup copy failed its integrity check');
+    }
+    dbLib.pruneBackups(BACKUP_DIR, CFG.backupKeep);
+    // uploaded files never change once saved, so copying the new ones is enough
+    const src = path.join(CFG.dataDir, 'files'), dst = path.join(BACKUP_DIR, 'files');
+    let copied = 0;
+    if (fs.existsSync(src)) {
+      fs.mkdirSync(dst, { recursive: true });
+      fs.readdirSync(src).forEach((n) => { if (!fs.existsSync(path.join(dst, n))) { fs.copyFileSync(path.join(src, n), path.join(dst, n)); copied++; } });
+    }
+    log('info', 'Backup saved and checked', { file: path.basename(f), newFiles: copied });
+  } catch (e) { log('error', 'Backup failed', { error: e.message }); }
+}
+setTimeout(backup, 5000).unref();
+jobs.push(setInterval(backup, 24 * 3600 * 1000));
+// AI summaries of disputes (advisory)
+let aiBusy = false;
+async function aiJob() {
+  if (!CFG.aiKey || aiBusy) return;
+  aiBusy = true;
+  try {
+    for (const d of app.disputesNeedingAi().slice(0, 3)) {
+      const rec = app.disputeRecord(d.contractId, d.milestoneId);
+      if (!rec) continue;
+      try { app.setAiSummary(d.contractId, d.milestoneId, await ai.summarise(rec, { apiKey: CFG.aiKey, model: CFG.aiModel })); save(); }
+      catch (e) { log('warn', 'AI summary failed', { error: e.message }); break; }
+    }
+  } finally { aiBusy = false; }
+}
+if (CFG.aiKey) jobs.push(setInterval(aiJob, 60000));
+
+/* ---------- start and stop ---------- */
+function shutdown(sig) {
+  log('info', 'Stopping (' + sig + ')…');
+  jobs.forEach(clearInterval);
+  streams.forEach((set) => set.forEach((r) => { try { r.end(); } catch (e) { /* closed */ } }));
+  server.close(() => { save(); db.close(); process.exit(0); });
+  setTimeout(() => { save(); db.close(); process.exit(0); }, 5000).unref();
+}
+process.on('SIGINT', () => shutdown('SIGINT'));
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('uncaughtException', (e) => { log('error', 'Uncaught error', { error: e.message, stack: String(e.stack).split('\n').slice(0, 4).join(' | ') }); });
+process.on('unhandledRejection', (e) => { log('error', 'Unhandled promise rejection', { error: String(e && e.message || e) }); });
+
+server.listen(CFG.port, CFG.host, () => {
+  const warn = [];
+  if (CFG.demo) warn.push('DEMO_MODE is on: demo accounts, the demo clock and the on-screen mailbox are enabled. Set DEMO_MODE=false for a real launch.');
+  if (!CFG.demo && !mailer) warn.push('No SMTP_HOST set: verification and reset emails will only be written to the log. Set SMTP_* in .env.');
+  if (!CFG.demo && !SECURE_COOKIE) warn.push('PUBLIC_URL is not https://. Put the site behind HTTPS before real users sign in.');
+  if (!CFG.demo && !CFG.adminEmails.length) warn.push('ADMIN_EMAILS is empty: nobody can open the admin console.');
+  try { if (fs.existsSync(path.join(__dirname, '.env')) && (fs.statSync(path.join(__dirname, '.env')).mode & 0o077)) { fs.chmodSync(path.join(__dirname, '.env'), 0o600); } } catch (e) { warn.push('Could not make .env private. Run: chmod 600 .env'); }
+  if (process.getuid && process.getuid() === 0) warn.push('Running as the root user. Use a normal account (see DEPLOY.md) so a bug can\'t touch the whole server.');
+  if (CFG.demo && !/localhost|127\.0\.0\.1/.test(CFG.publicUrl)) warn.push('DEMO_MODE is on for a public address: anyone can log in to the demo accounts.');
+  if (CFG.practiceMoney && !CFG.demo) warn.push('PRACTICE_MONEY is on: users can add pretend money. Real payments are not built yet.');
+  console.log('');
+  console.log('  Holdfast is running.');
+  console.log('  Open:            ' + CFG.publicUrl + (CFG.publicUrl.includes('localhost') ? '' : '   (listening on port ' + CFG.port + ')'));
+  console.log('  Database:        ' + (db.kind === 'sqlite' ? 'SQLite' : 'JSON file') + ' in ' + CFG.dataDir);
+  console.log('  Email:           ' + (mailer ? 'SMTP via ' + CFG.smtp.host : 'not set up (emails appear in the demo mailbox and the log)'));
+  console.log('  Google sign-in:  ' + (GOOGLE_ON ? 'on (redirect URI: ' + REDIRECT_URI + ')' : 'off'));
+  console.log('  Virus scanning:  ' + (files.scanner || 'off (install ClamAV to turn it on)'));
+  console.log('  AI summaries:    ' + (CFG.aiKey ? 'on (' + CFG.aiModel + ')' : 'off'));
+  warn.forEach((w) => console.log('  ! ' + w));
+  console.log('  (Press Ctrl+C here to stop it.)');
+  console.log('');
+  log('info', 'Server started', { port: CFG.port, demo: CFG.demo, db: db.kind });
+});
+
+module.exports = { server, app, store };

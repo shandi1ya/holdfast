@@ -1,0 +1,90 @@
+# Holdfast API
+
+All endpoints are under `/api` and use JSON. Errors come back as `{ "error": "message" }` with a 4xx/5xx status.
+
+## Signing in
+
+- **Browser (the website):** send `X-Holdfast: 1`. Sign-in answers set an HttpOnly cookie and return `{ "cookie": true }`.
+- **Other programs:** send `X-Holdfast: api` on sign-in to get `{ "token": "…" }`, then send `Authorization: Bearer <token>`.
+- Every `POST` without a bearer token must include the `X-Holdfast` header, and a browser `Origin` must match `PUBLIC_URL` (CSRF protection).
+- Rate limits per IP: 600 requests a minute; 30 sign-in, sign-up and reset attempts per 10 minutes; 60 uploads per 10 minutes. Over the limit: `429` with `Retry-After`.
+
+## Public
+
+| Method | Path | Body / query | Notes |
+|---|---|---|---|
+| GET | `/healthz` | | `{ ok, db, uptime, mail, pendingEmails }` for uptime monitors |
+| GET | `/health` | | Feature flags: `demo, practiceMoney, google, mail, ai, maxFileMb` |
+| POST | `/register` | `name, email, password, role` (`client`, `freelancer`, `arbitrator`) | Sends a confirmation email |
+| POST | `/login` | `email, password` | Locks for 15 min after 5 wrong tries |
+| POST | `/verify` | `token` | From the email link `#verify-<token>` |
+| POST | `/password/forgot` | `email` | Always answers `ok` |
+| POST | `/password/reset` | `token, password` | Signs out all devices |
+| GET | `/auth/google` | | Starts Google sign-in (not under `/api`) |
+| POST | `/google/exchange`, `/google/complete` | `code`, (`role`) | Used by the page after Google redirects back |
+| GET | `/dev/mailbox` | | Demo mode only: your emails and the demo accounts' |
+
+## Account
+
+| Method | Path | Body |
+|---|---|---|
+| GET | `/me` | Profile, reputation, notifications, flags |
+| POST | `/logout` | |
+| POST | `/verify/resend` | |
+| POST | `/notifications/read` | |
+| POST | `/account/profile` | `name` |
+| POST | `/account/password` | `current, password` (no `current` needed for Google-only accounts) |
+| POST | `/account/email` | `email, password` (sends a confirmation link to the new email) |
+| GET | `/account/sessions` | |
+| POST | `/account/sessions/revoke` | `id` |
+| POST | `/account/logout-others` | |
+| GET / POST | `/account/prefs` | `{ email: { invite, deadline, dispute, message, activity } }` |
+| GET | `/account/export` (JSON) or `/account/export.json` (download) | |
+| POST | `/account/delete` | `confirm: "DELETE", password` |
+| GET | `/account/blocks` | |
+
+## People and safety
+
+| Method | Path | Body |
+|---|---|---|
+| GET | `/users/lookup?email=` | |
+| GET | `/users/:id` | Public profile with reviews |
+| POST | `/users/:id/block`, `/users/:id/unblock` | |
+| POST | `/reports` | `reason` (`fraud`, `abuse`, `spam`, `non-delivery`, `non-payment`, `fake-account`, `other`), `details`, `userId` and/or `contractId` |
+
+## Contracts
+
+| Method | Path | Body / query |
+|---|---|---|
+| GET | `/contracts` | `status=open|closed|all`, `q`, `page`, `per` (max 100) → `{ contracts, total, page, pages }` |
+| POST | `/contracts` | `title, description, freelancerEmail, terms { stakePct, reviewDays, inactivityDays, cancelFeePct }, milestones [{ title, amount, dueDays, revisionsAllowed, checklist[] }]` |
+| GET | `/contracts/:id` | |
+| POST | `/contracts/:id/action` | `{ action, … }`, see below |
+| GET | `/contracts/:id/verify` | Checks the hash chain |
+| GET | `/contracts/:id/export` | JSON; `/export.pdf` and `/export.json` download files |
+
+Actions: `accept` (`agree: true` required), `decline`, `fund`, `submit` (`milestoneId, checked[], note, link, previewFileId, fullFileId`), `approve` (`fundNext` or `endAfter`), `revise` (`note`), `dispute` (`reason`), `propose` / `vote` (`freelancerPct, note`), `acceptOffer`, `escalate`, `acceptReview`, `recuse` (`reason`), `checkin` (`note, link, fileId`), `message` (`text, fileId`), `markRead`, `withdraw`, `cancel`, `endGhosted`, `reassign` (`email`), `proposeChange` (`change { type: add|edit|remove|extend, milestoneId, title, amount, dueDays, revisionsAllowed, checklist[], extraDays }, note`), `respondChange` (`accept: true|false`), `withdrawChange`, `review` (`stars 1-5, text`).
+
+## Files
+
+| Method | Path | Body |
+|---|---|---|
+| POST | `/files` | `name, type, data` (base64). Allowed: images, PDF, ZIP/Office, PSD, MP4, text. Checked against the file's real contents and virus-scanned when ClamAV is installed |
+| GET | `/files/:id` | Metadata (and permission check) |
+| GET | `/files/:id/raw` | The file. `?inline=1` shows images and PDFs in the browser |
+
+## Wallet (practice money)
+
+`GET /wallet`, `POST /wallet/topup` (`amount`, only when `PRACTICE_MONEY=true`).
+
+## Live updates
+
+`GET /events` is a Server-Sent Events stream. It sends `event: change` whenever something you can see changes; reload what you show.
+
+## Admin (accounts in `ADMIN_EMAILS`)
+
+`GET /admin/stats`, `GET /admin/users?q=`, `POST /admin/users/:id/freeze` (`reason`), `POST /admin/users/:id/unfreeze`, `GET /admin/reports`, `POST /admin/reports/:id/resolve` (`note`), `GET /admin/disputes`, `GET /admin/contracts/:id`.
+
+## Demo mode only
+
+`POST /clock/advance` (`days`) moves the demo clock forward.

@@ -1,0 +1,16 @@
+{
+  "name": "holdfast",
+  "version": "1.0.0",
+  "description": "Milestone escrow for freelancers and clients",
+  "private": true,
+  "main": "server.js",
+  "engines": {
+    "node": ">=22.5"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "test": "node test.js && node test-features.js && node test-google.js && node test-security.js && node test-api.js",
+    "security": "node security-check.js"
+  },
+  "license": "UNLICENSED"
+}
