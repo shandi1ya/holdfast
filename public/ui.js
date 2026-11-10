@@ -3,7 +3,7 @@
  * Talks to the backend at /api/... . If no backend is running (for example
  * when the page is opened as a hosted demo), it runs the same rules engine
  * (core.js) inside the browser and saves to this browser only.
- * Design reasoning: see DESIGN.md
+ * Design reasoning: see docs/DESIGN.md
  */
 (function () {
   'use strict';

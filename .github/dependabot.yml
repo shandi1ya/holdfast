@@ -1,0 +1,7 @@
+# Holdfast has no npm dependencies. This keeps the GitHub Actions used by CI up to date.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly

@@ -25,7 +25,7 @@ if (fs.existsSync(envFile)) fs.readFileSync(envFile, 'utf8').split(/\r?\n/).forE
   if (m && !l.trim().startsWith('#') && env[m[1]] === undefined) env[m[1]] = m[2].replace(/^["']|["']$/g, '');
 });
 const yes = (v, d) => (v === undefined || v === '' ? d : /^(1|true|yes|on)$/i.test(v));
-const publicUrl = env.PUBLIC_URL || '';
+const publicUrl = env.PUBLIC_URL || env.RENDER_EXTERNAL_URL || (env.RAILWAY_PUBLIC_DOMAIN ? 'https://' + env.RAILWAY_PUBLIC_DOMAIN : '');
 const isLocal = !publicUrl || /localhost|127\.0\.0\.1/.test(publicUrl);
 const demo = yes(env.DEMO_MODE, isLocal);
 
@@ -60,10 +60,12 @@ if (/^\.env$/m.test(gi) && /^data\/?$/m.test(gi)) ok('Passwords off GitHub', '.g
 else bad('Passwords off GitHub', '.gitignore must list .env and data/');
 if (fs.existsSync(path.join(ROOT, '.git'))) {
   const tracked = spawnSync('git', ['ls-files'], { cwd: ROOT, encoding: 'utf8' }).stdout || '';
-  if (/(^|\n)(\.env|data\/)/.test(tracked)) bad('Passwords off GitHub', '.env or data/ is committed. Remove it (git rm --cached), then change every password and key in it.');
-  const hist = spawnSync('git', ['log', '-p', '--all', '-S', 'GOCSPX-', '--', '.'], { cwd: ROOT, encoding: 'utf8', maxBuffer: 1e8 }).stdout || '';
-  const hist2 = spawnSync('git', ['log', '-p', '--all', '-G', 'sk-ant-|SMTP_PASS=.+|xkeysib-', '--', '.'], { cwd: ROOT, encoding: 'utf8', maxBuffer: 1e8 }).stdout || '';
-  if (hist || hist2) bad('Passwords off GitHub', 'A secret appears in your Git history. Deleting the file is not enough: replace (rotate) that key.');
+  if (tracked.split('\n').some((f) => f === '.env' || f.startsWith('data/'))) bad('Passwords off GitHub', '.env or data/ is committed. Remove it (git rm --cached), then change every password and key in it.');
+  // Every line ever added in any commit, checked with the same patterns as the files above.
+  const added = (spawnSync('git', ['log', '-p', '--all', '--no-color', '--format='], { cwd: ROOT, encoding: 'utf8', maxBuffer: 2e8 }).stdout || '')
+    .split('\n').filter((l) => l.startsWith('+') && !l.startsWith('+++')).map((l) => l.slice(1)).join('\n');
+  const histHits = SECRET_PATTERNS.filter(([re]) => re.test(added)).map(([, what]) => what);
+  if (histHits.length) bad('Passwords off GitHub', 'Your Git history contains: ' + histHits.join(', ') + '. Deleting the file is not enough: replace (rotate) that key.');
   else ok('Passwords off GitHub', 'No secrets in the Git history.');
 }
 if (fs.existsSync(envFile)) {

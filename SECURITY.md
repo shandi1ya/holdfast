@@ -26,3 +26,7 @@ Run `node security-check.js` (or `npm run security`) to go through this whole li
 - A licensed escrow/payment partner (their security review comes with it).
 - A professional penetration test of the deployed site.
 - Terms of service and a privacy policy, written with a lawyer.
+
+## Reporting a vulnerability
+
+Please report security problems privately, not in a public issue: open the repository's **Security** tab and choose **Report a vulnerability**, or use [this link](https://github.com/shandi1ya/holdfast/security/advisories/new). Include the steps to reproduce it. You'll get a reply within a week.

@@ -6,7 +6,7 @@ Holdfast is one Node.js program with no packages to install. It needs three thin
 2. **A disk that survives restarts** for the `data` folder (database, uploaded files, backups, logs)
 3. **HTTPS** (most hosts add it for you)
 
-Payments are still practice money. Keep `PRACTICE_MONEY=true` until a licensed escrow partner is connected (see README).
+Payments are still practice money. Keep `PRACTICE_MONEY=true` until a licensed escrow partner is connected (see the [README](../README.md#status)).
 
 ---
 
@@ -16,14 +16,14 @@ Copy `.env.example` to `.env` (or type the same values into your host's "Environ
 
 | Setting | Value |
 |---|---|
-| `PUBLIC_URL` | Your address, e.g. `https://holdfast.yourname.com` (must start with `https://`) |
+| `PUBLIC_URL` | Your address, e.g. `https://holdfast.yourname.com` (must start with `https://`). On Render and Railway it defaults to the address they give you. |
 | `DEMO_MODE` | `false` (this is automatic once PUBLIC_URL is a real address; it turns off demo accounts, the demo clock and the on-screen mailbox) |
 | `ADMIN_EMAILS` | Your email. Sign up with it and you get the Admin console. |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM` | From your email provider (below) |
 | `DATA_DIR` | The path of the persistent disk, e.g. `/data` |
-| `TRUST_PROXY` | `true` on Render, Railway, Fly, or behind Caddy/Nginx |
+| `TRUST_PROXY` | `true` behind Caddy, Nginx or Fly (set automatically on Render and Railway) |
 
-Optional: `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` (README, "Turn on Google sign-in"; set the redirect URI to `PUBLIC_URL` + `/auth/google/callback`), `ANTHROPIC_API_KEY` for AI dispute summaries, `ALERT_WEBHOOK_URL` for error alerts.
+Optional: `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` ([SETUP.md](SETUP.md#turn-on-google-sign-in-optional-about-10-minutes); set the redirect URI to `PUBLIC_URL` + `/auth/google/callback`), `ANTHROPIC_API_KEY` for AI dispute summaries, `ALERT_WEBHOOK_URL` for error alerts.
 
 ### Email provider
 
@@ -38,19 +38,37 @@ For a real domain, add the SPF and DKIM records your provider shows you, or emai
 
 ## Step 2: choose a host
 
-### Option A: Render (simplest, about 15 minutes)
+**Which host?** Holdfast keeps its database in a file, so it needs a host with a persistent disk; free tiers that wipe the disk on every restart won't work. Prices below were checked in November 2026 and change often, so confirm on each site.
 
-1. Put this folder in a GitHub repository (without `.env` and `data`; the `.gitignore` already skips them).
-2. On render.com: **New → Web Service**, pick the repository.
-3. Runtime **Node**, build command: *(leave empty)*, start command: `node server.js`.
-4. **Disks → Add disk**: mount path `/data`, 1 GB is plenty to start. (Disks need a paid instance. Without one, data is wiped on every deploy.)
-5. **Environment**: add the settings from Step 1, with `DATA_DIR=/data` and `TRUST_PROXY=true`.
-6. Deploy. Health check path: `/api/healthz`.
-7. Add your own domain under **Settings → Custom domains**; Render handles HTTPS.
+| Host | Cost to start | Good for |
+|---|---|---|
+| **Render** | about $7/month (Starter instance) + $0.25 per GB of disk | The easiest: the included `render.yaml` sets everything up, HTTPS included |
+| **Railway** | Hobby plan, $5/month minimum, which counts towards usage; volumes about $0.15 per GB | Cheapest of the easy options for a small site |
+| **Your own Linux server** | from about $4–6/month, or free cloud credit | Full control; more setup |
+
+All of them ask for a payment card. An Indian debit card works if online international payments are switched on in your bank app.
+
+### Option A: Render (recommended, about 15 minutes)
+
+The repository includes a `render.yaml` Blueprint, so Render reads the settings from it.
+
+1. Sign up at **render.com** with your GitHub account and allow it to see the `holdfast` repository.
+2. Click **New → Blueprint**, pick `holdfast`, and click **Apply**.
+3. Render asks for the values marked in `render.yaml`:
+   - `ADMIN_EMAILS`: the email you will sign up with (you get the Admin console).
+   - `SMTP_HOST`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM`: from your email provider (Step 1).
+4. Wait for the first deploy (a few minutes). Your site is live at `https://holdfast-xxxx.onrender.com`, with HTTPS and demo mode off.
+5. Optional: under **Environment**, add `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`, and in Google Cloud add `https://your-address/auth/google/callback` as a redirect URI.
+6. Optional: under **Settings → Custom Domains**, add your own domain, then set `PUBLIC_URL` to it.
+
+What the Blueprint sets: Node 22, the Singapore region, a 1 GB disk at `/var/data` for the database and uploads, the health check at `/api/healthz`, and automatic redeploys after each push once the GitHub tests pass. With a disk attached, each redeploy takes the site offline for a few seconds; that is normal.
 
 ### Option B: Railway
 
-Same idea: new project from the GitHub repo, start command `node server.js`, add a **Volume** mounted at `/data`, set the variables, add a domain.
+1. Sign up at **railway.com** with GitHub, choose the Hobby plan, then **New Project → Deploy from GitHub repo → holdfast**. Railway builds it with the included `Dockerfile`.
+2. Right-click the service → **Attach volume**, mount path `/data`.
+3. Under **Variables**, add `ADMIN_EMAILS` and the `SMTP_…` settings from Step 1. If the logs say the data folder can't be written, also add `RAILWAY_RUN_UID=0`.
+4. Under **Settings → Networking**, click **Generate Domain**. Holdfast picks up that address by itself.
 
 ### Option C: your own server (any Linux VPS)
 
@@ -60,7 +78,8 @@ curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash - && sudo apt in
 # optional virus scanning of uploads:
 sudo apt install -y clamav clamav-daemon && sudo systemctl enable --now clamav-daemon
 
-# 2. Copy the folder to /opt/holdfast, create /opt/holdfast/.env, then:
+# 2. Get the code, create /opt/holdfast/.env, then:
+sudo git clone https://github.com/shandi1ya/holdfast.git /opt/holdfast
 sudo useradd -r -s /usr/sbin/nologin holdfast && sudo mkdir -p /var/lib/holdfast && sudo chown holdfast /var/lib/holdfast
 ```
 
@@ -118,7 +137,7 @@ Put a proxy with HTTPS in front (Caddy as above, or your host's).
 - **Backups:** one copy of the database a day in `data/backups` (the last 14 are kept). Copy that folder somewhere else from time to time (most hosts offer disk snapshots). Uploaded files are in `data/files`.
 - **Restore:** stop the server, replace `data/holdfast.db` with a backup file (rename it to `holdfast.db`), start again.
 - **Logs:** `data/logs/holdfast.log` (rotated at 5 MB). Set `ALERT_WEBHOOK_URL` to hear about errors in Slack, Discord or Teams.
-- **Updates:** replace the code files and restart. The `data` folder is kept; the database upgrades itself.
+- **Updates:** on Render and Railway, push to GitHub and the site redeploys by itself. On your own server, run `git pull` in `/opt/holdfast` and `sudo systemctl restart holdfast`. The `data` folder is kept; the database upgrades itself.
 - **Scaling:** one server handles thousands of users. The database is a single file, so run one copy of the app, not several behind a load balancer.
 
 ## Launch checklist
