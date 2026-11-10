@@ -1,0 +1,1709 @@
+/*
+ * Holdfast — the website (frontend), v3 design.
+ * Talks to the backend at /api/... . If no backend is running (for example
+ * when the page is opened as a hosted demo), it runs the same rules engine
+ * (core.js) inside the browser and saves to this browser only.
+ * Design reasoning: see DESIGN.md
+ */
+(function () {
+  'use strict';
+  var DAY = 86400000;
+
+  /* ---------------- storage that never crashes ---------------- */
+  var mem = {};
+  var Store = {
+    get: function (k) { try { var v = localStorage.getItem(k); return v == null ? (k in mem ? mem[k] : null) : v; } catch (e) { return k in mem ? mem[k] : null; } },
+    set: function (k, v) { mem[k] = v; try { localStorage.setItem(k, v); } catch (e) {} },
+    del: function (k) { delete mem[k]; try { localStorage.removeItem(k); } catch (e) {} }
+  };
+
+  /* ---------------- API: server mode or in-browser demo mode ---------------- */
+  var Api = {
+    mode: null, token: null, local: null, localStore: null, flags: { demo: true, practiceMoney: true, maxFileMb: 1 },
+    init: function () {
+      var self = this;
+      return fetch('/api/health', { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (j) {
+        if (j && j.app === 'holdfast') { self.mode = 'server'; self.google = !!j.google; self.flags = j; }
+      }).catch(function () {}).then(function () {
+        if (!self.mode) self.startLocal();
+        // In server mode the session lives in an HttpOnly cookie; "cookie" here only remembers that we're signed in.
+        self.token = Store.get('hf-token-' + self.mode);
+      });
+    },
+    startLocal: function () {
+      this.mode = 'local';
+      var raw = Store.get('hf-demo-store'), st = null;
+      try { st = raw ? JSON.parse(raw) : null; } catch (e) { st = null; }
+      this.localStore = st || TrustCore.emptyStore();
+      this.local = TrustCore.createApp(this.localStore, { maxFileBytes: 1024 * 1024 });
+      this.local.seedDemo();
+      this.local.flushEmails();
+      this.saveLocal();
+      this.flags = { demo: true, practiceMoney: true, maxFileMb: 1, mail: 'outbox' };
+      var self = this;
+      setInterval(function () { self.local.tick(); self.local.flushEmails(); self.saveLocal(); }, 30000);
+      // another tab changed the demo data: load it and redraw (live updates in demo mode)
+      window.addEventListener('storage', function (e) {
+        if (e.key !== 'hf-demo-store' || !e.newValue) return;
+        try { var fresh = JSON.parse(e.newValue); Object.keys(self.localStore).forEach(function (k) { delete self.localStore[k]; }); Object.assign(self.localStore, fresh); } catch (x) { return; }
+        Live.changed();
+      });
+    },
+    saveLocal: function () {
+      try { Store.set('hf-demo-store', JSON.stringify(this.localStore)); }
+      catch (e) { toast('Browser storage is full. Reset the demo to free space.', true); }
+    },
+    resetLocal: function () { Store.del('hf-demo-store'); Store.del('hf-token-local'); location.hash = ''; location.reload(); },
+    call: function (method, path, body) {
+      var self = this;
+      if (this.mode === 'local') {
+        return new Promise(function (resolve, reject) {
+          var res = self.local.handle(method, path, body ? JSON.parse(JSON.stringify(body)) : null, self.token, { ip: 'this browser', ua: navigator.userAgent });
+          self.local.flushEmails();
+          self.saveLocal();
+          var out = JSON.parse(JSON.stringify(res.body));
+          if (res.status === 200) resolve(out); else reject(apiErr(res.status, out.error));
+        });
+      }
+      return fetch(path, {
+        method: method, credentials: 'same-origin', cache: 'no-store',
+        headers: Object.assign({ 'Content-Type': 'application/json', 'X-Holdfast': '1' }, this.token && this.token !== 'cookie' ? { Authorization: 'Bearer ' + this.token } : {}),
+        body: body ? JSON.stringify(body) : undefined
+      }).then(function (r) {
+        return r.json().catch(function () { return { error: r.status === 413 ? 'That file is too large.' : 'The server sent an unreadable reply. Try again.' }; }).then(function (j) {
+          if (r.ok) { if (j && j.cookie && !j.token) j.token = 'cookie'; return j; }
+          throw apiErr(r.status, j.error);
+        });
+      }, function () { throw apiErr(0, 'Can\'t reach Holdfast. Check your internet connection and try again.'); });
+    },
+    // downloads: the server sends real files; the in-browser demo builds them here
+    download: function (path, name, makeLocal) {
+      if (this.mode === 'server') { var a = document.createElement('a'); a.href = path; a.rel = 'noopener'; document.body.appendChild(a); a.click(); a.remove(); return Promise.resolve(); }
+      return Promise.resolve(makeLocal()).then(function (data) {
+        var url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
+        var a = document.createElement('a'); a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(function () { URL.revokeObjectURL(url); }, 4000);
+      });
+    },
+    setToken: function (t) { this.token = t; if (t) Store.set('hf-token-' + this.mode, t); else Store.del('hf-token-' + this.mode); }
+  };
+  function apiErr(status, msg) { var e = new Error(msg || 'Error'); e.status = status; return e; }
+
+  /* ---------------- helpers ---------------- */
+  var $ = function (s, el) { return (el || document).querySelector(s); };
+  var $$ = function (s, el) { return Array.prototype.slice.call((el || document).querySelectorAll(s)); };
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+  function rs(n) { return '₹' + Number(n || 0).toLocaleString('en-IN'); }
+  function fmtDate(t) { return new Date(t).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }); }
+  function fmtDay(t) { return new Date(t).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }); }
+  function left(ms) {
+    if (ms <= 0) return 'now';
+    var d = Math.floor(ms / DAY), h = Math.floor((ms % DAY) / 3600000);
+    if (d >= 1) return d + (d === 1 ? ' day ' : ' days ') + h + 'h';
+    return h + 'h ' + Math.floor((ms % 3600000) / 60000) + 'm';
+  }
+  function initials(n) { return esc(String(n || '?').trim().split(/\s+/).map(function (x) { return x[0] || ''; }).join('').slice(0, 2).toUpperCase() || '?'); }
+  function first(n) { return String(n || '').split(' ')[0]; }
+
+  /* icons (inline SVG, stroke = currentColor) */
+  var P = {
+    lock: '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+    check: '<path d="M5 12.5l4.5 4.5L19 7"/>',
+    clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+    alert: '<path d="M12 3l10 18H2z"/><path d="M12 10v4"/><path d="M12 17.5v.5"/>',
+    file: '<path d="M14 3H6v18h12V7z"/><path d="M14 3v4h4"/>',
+    link: '<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>',
+    home: '<path d="M4 11l8-7 8 7v9H4z"/><path d="M10 20v-5h4v5"/>',
+    wallet: '<rect x="3" y="6" width="18" height="14" rx="2"/><path d="M3 10h18"/><path d="M16 15h2"/>',
+    plus: '<path d="M12 5v14M5 12h14"/>',
+    bell: '<path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/>',
+    chev: '<path d="M6 9l6 6 6-6"/>',
+    scale: '<path d="M12 3v18M5 21h14"/><path d="M5 7h14"/><path d="M5 7l-3 7a3 3 0 0 0 6 0z"/><path d="M19 7l-3 7a3 3 0 0 0 6 0z"/>',
+    pulse: '<path d="M3 12h4l3-7 4 14 3-7h4"/>',
+    shield: '<path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/>',
+    clamp: '<path d="M16 4H8a3 3 0 0 0-3 3v10a3 3 0 0 0 3 3h8"/><path d="M16 4v4"/><path d="M12.5 8h7"/><path d="M12.5 12h7"/><path d="M16 12v8"/>',
+    x: '<path d="M6 6l12 12M18 6L6 18"/>',
+    logout: '<path d="M15 4h4v16h-4"/><path d="M10 8l-4 4 4 4"/><path d="M6 12h10"/>',
+    send: '<path d="M4 12l16-8-6 16-3-7z"/>',
+    hash: '<path d="M5 9h14M5 15h14M10 4L8 20M16 4l-2 16"/>',
+    sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
+    moon: '<path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/>',
+    auto: '<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/>',
+    user: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
+    menu: '<path d="M4 7h16M4 12h16M4 17h16"/>',
+    minus: '<path d="M6 12h12"/>',
+    gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
+    flag: '<path d="M5 21V4"/><path d="M5 4h11l-2 4 2 4H5"/>',
+    star: '<path d="M12 3l2.8 5.7 6.2.9-4.5 4.4 1 6.2L12 17.3 6.5 20.2l1-6.2L3 9.6l6.2-.9z"/>',
+    mail: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 7l9 6 9-6"/>',
+    download: '<path d="M12 4v11"/><path d="M7 10l5 5 5-5"/><path d="M5 20h14"/>',
+    search: '<circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/>',
+    clip: '<path d="M20 11l-8.5 8.5a5 5 0 0 1-7-7L13 4a3.5 3.5 0 0 1 5 5l-8.5 8.5a2 2 0 0 1-3-3L14 7"/>',
+    edit: '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/>'
+  };
+  var MARK = '<svg width="30" height="30" viewBox="0 0 32 32" aria-hidden="true"><defs><pattern id="hfh" width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="4" height="4" fill="#FFFFFF"/><rect width="2" height="4" fill="#B9C6FB"/></pattern></defs><rect width="32" height="32" rx="8" fill="#2647D9"/><rect x="14.5" y="12" width="12" height="8" rx="1.5" fill="url(#hfh)"/><g fill="none" stroke="#fff" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M20.5 5H10a3 3 0 0 0-3 3v16a3 3 0 0 0 3 3h10.5"/><path d="M20.5 5v5"/><path d="M15.5 10.5h10"/><path d="M15.5 21.5h10"/><path d="M20.5 21.5v5.5"/></g></svg>';
+  function ic(name, cls) { return '<svg class="i ' + (cls || '') + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + P[name] + '</svg>'; }
+
+  function toast(msg, bad) {
+    var t = document.createElement('div');
+    t.className = 'toast' + (bad ? ' bad' : '');
+    t.innerHTML = ic(bad ? 'alert' : 'check') + '<span>' + esc(msg) + '</span>';
+    $('#toasts').appendChild(t);
+    setTimeout(function () { t.remove(); }, bad ? 6500 : 3800);
+  }
+  function fileToBase64(file) {
+    return new Promise(function (resolve, reject) {
+      var r = new FileReader();
+      r.onload = function () { resolve(String(r.result).split(',')[1] || ''); };
+      r.onerror = reject;
+      r.readAsDataURL(file);
+    });
+  }
+  function uploadInput(input) {
+    var f = input && input.files && input.files[0];
+    if (!f) return Promise.resolve(null);
+    var max = (Api.flags.maxFileMb || 1) * 1048576;
+    if (f.size > max) return Promise.reject(new Error('"' + f.name + '" is ' + (Math.round(f.size / 104857.6) / 10) + ' MB. Files can be up to ' + Api.flags.maxFileMb + ' MB.'));
+    return fileToBase64(f).then(function (data) {
+      return Api.call('POST', '/api/files', { name: f.name, type: f.type || 'application/octet-stream', data: data });
+    }).then(function (r) { return r.file.id; });
+  }
+  function openFile(id) {
+    Api.call('GET', '/api/files/' + id).then(function (r) {
+      if (Api.mode === 'local') {
+        var isImg = /^image\//.test(r.file.type), isText = /^text\//.test(r.file.type), txt = '';
+        if (isText) { try { txt = decodeURIComponent(escape(atob(r.file.data))); } catch (e) { txt = atob(r.file.data); } }
+        return modal({
+          title: r.file.name,
+          sub: Math.max(1, Math.round(r.file.size / 1024)) + ' KB. You have access. In the full version (node server.js) this downloads.',
+          body: isImg ? '<img alt="" style="max-width:100%;border-radius:8px;border:1px solid var(--line)" src="data:' + esc(r.file.type) + ';base64,' + r.file.data + '">'
+            : isText ? '<pre style="white-space:pre-wrap;font-size:13px;max-height:50vh;overflow:auto">' + esc(txt.slice(0, 20000)) + '</pre>'
+              : '<p>The demo previews images and text files only.</p>'
+        });
+      }
+      var raw = '/api/files/' + encodeURIComponent(id) + '/raw';
+      if (/^image\/(png|jpeg|gif|webp)$/.test(r.file.type)) {
+        return modal({ title: r.file.name, sub: Math.max(1, Math.round(r.file.size / 1024)) + ' KB', body: '<img alt="" style="max-width:100%;border-radius:8px;border:1px solid var(--line)" src="' + raw + '?inline=1"><p style="margin:12px 0 0"><a class="btn sm" href="' + raw + '">' + ic('file') + 'Download</a></p>' });
+      }
+      Api.download(raw);
+    }).catch(function (e) { toast(e.message, true); });
+  }
+  function safeUrl(u) { return /^https?:\/\//i.test(u) ? u : 'https://' + u; }
+
+  /* ---------------- money states: pattern + icon + words, never colour alone ---------------- */
+  var SEG = {
+    unfunded: ['s-unfunded', 'Not funded yet', null],
+    funded: ['s-locked', 'Locked, in progress', 'lock'],
+    revision: ['s-locked', 'Locked, being revised', 'lock'],
+    submitted: ['s-review', 'Locked, waiting for review', 'clock'],
+    disputed: ['s-dispute', 'Frozen, in dispute', 'scale'],
+    released: ['s-paid', 'Released', 'check'],
+    resolved: ['s-paid', 'Settled by split', 'check'],
+    cancelled: ['s-cancelled', 'Cancelled', null]
+  };
+  function seg(m) { return SEG[m.status] || SEG.unfunded; }
+  var CSTATUS = {
+    invited: ['Waiting for freelancer', 'signal'], active: ['Active', 'vault'], needs_freelancer: ['Needs a freelancer', 'danger'],
+    completed: ['Completed', 'paid'], ended_early: ['Ended early', ''], cancelled: ['Cancelled', ''], declined: ['Declined', ''],
+    ended_client_unresponsive: ['Closed, client unresponsive', 'danger']
+  };
+  function cchip(s) { var x = CSTATUS[s] || [s, '']; return '<span class="chip ' + x[1] + '">' + esc(x[0]) + '</span>'; }
+
+  function strip(c, size, opts) {
+    opts = opts || {};
+    var total = c.milestones.reduce(function (s, m) { return s + m.amount; }, 0) || 1;
+    var segs = c.milestones.map(function (m) {
+      var s = seg(m), grow = Math.max(m.amount / total, 0.06);
+      var inner = size === 'lg' ? (s[2] ? ic(s[2]) : '') + '<span class="amt">' + rs(m.amount) + '</span>' : '';
+      return '<div class="seg ' + s[0] + '" style="flex:' + grow + '" data-seg="' + m.id + '" title="' + esc(m.title + ': ' + s[1] + ', ' + rs(m.amount)) + '"' +
+        (size === 'lg' ? ' role="button" tabindex="0" aria-label="' + esc(m.title + ', ' + s[1] + ', ' + rs(m.amount)) + '"' : '') + '>' + inner + '</div>';
+    }).join('');
+    var html = '<div class="strip ' + size + '"' + (size !== 'lg' ? ' aria-hidden="true"' : '') + '>' + segs + '</div>';
+    if (opts.labels) {
+      html += '<div class="strip-labels">' + c.milestones.map(function (m) {
+        return '<div style="flex:' + Math.max(m.amount / total, 0.06) + '"><b>' + esc(m.title) + '</b><span>' + seg(m)[1] + '</span></div>';
+      }).join('') + '</div>';
+    }
+    return html;
+  }
+  function moneyKey(c) {
+    var unfunded = c.milestones.filter(function (m) { return m.status === 'unfunded'; }).reduce(function (s, m) { return s + m.amount; }, 0);
+    return '<div class="key"><span><i class="k-paid"></i>Released ' + rs(c.released) + '</span><span><i class="k-locked"></i>Locked in escrow ' + rs(c.escrowHeld) + '</span>' +
+      (unfunded ? '<span><i class="k-unfunded"></i>Not funded yet ' + rs(unfunded) + '</span>' : '') + '</div>';
+  }
+  function ring(frac, cls, size) {
+    size = size || 46;
+    var r = (size - 6) / 2, C = 2 * Math.PI * r, f = Math.max(0, Math.min(1, frac));
+    return '<svg class="ring ' + (cls || '') + '" width="' + size + '" height="' + size + '" viewBox="0 0 ' + size + ' ' + size + '" aria-hidden="true">' +
+      '<circle class="bg" cx="' + size / 2 + '" cy="' + size / 2 + '" r="' + r + '"/>' +
+      '<circle class="fg" cx="' + size / 2 + '" cy="' + size / 2 + '" r="' + r + '" stroke-dasharray="' + C + '" stroke-dashoffset="' + C * (1 - f) + '" transform="rotate(-90 ' + size / 2 + ' ' + size / 2 + ')"/></svg>';
+  }
+  function trust(u) {
+    if (!u) return '';
+    var r = u.reputation || {};
+    if (u.role === 'arbitrator') return '<span class="trust">Arbitrator</span>';
+    if (r.isNew) return '<span class="trust"><span class="score mid">New</span>No history yet</span>';
+    var cls = r.score >= 75 ? '' : r.score >= 50 ? 'mid' : 'low', bits = [];
+    if (u.role === 'freelancer') {
+      if (r.onTimeRate != null) bits.push(r.onTimeRate + '% on time');
+      bits.push(r.completed + ' completed');
+      if (r.abandonments) bits.push(r.abandonments + ' abandoned');
+    } else {
+      bits.push(r.completed + ' completed');
+      if (r.avgApproveDays != null) bits.push('approves in ' + r.avgApproveDays + ' days');
+      if (r.autoReleases) bits.push(r.autoReleases + ' ignored ' + (r.autoReleases === 1 ? 'review' : 'reviews'));
+      if (r.ghostedContracts) bits.push(r.ghostedContracts + ' ghosted');
+    }
+    return '<span class="trust" title="Trust score out of 100"><span class="score ' + cls + '">' + r.score + '</span><span class="facts">' + bits.map(function (b) { return '<span>' + esc(b) + '</span>'; }).join('') + '</span></span>';
+  }
+
+  function trustFacts(u) { var m = trust(u).match(/<span class="facts">(.*)<\/span><\/span>$/); return m ? m[1].replace(/<\/span><span>/g, ', ').replace(/<\/?span>/g, '') : ''; }
+
+  /* ---------------- modal ---------------- */
+  function modal(opts) {
+    var root = $('#modal-root');
+    var prevFocus = document.activeElement;
+    root.innerHTML = '<div class="overlay"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="mtitle">' +
+      '<div class="mh"><h2 id="mtitle">' + esc(opts.title) + '</h2>' + (opts.sub ? '<div class="sub">' + opts.sub + '</div>' : '') + '</div>' +
+      '<form class="mbody">' + (opts.body || '') + '<div class="merr" aria-live="assertive"></div></form>' +
+      '<div class="mf"><button type="button" class="btn quiet" data-x>' + (opts.confirm ? 'Cancel' : 'Close') + '</button>' +
+      (opts.confirm ? '<button type="button" class="btn ' + (opts.danger ? 'danger' : 'primary') + '" data-ok>' + esc(opts.confirm) + '</button>' : '') + '</div></div></div>';
+    var close = function () { root.innerHTML = ''; document.removeEventListener('keydown', onKey); if (prevFocus && prevFocus.focus) prevFocus.focus(); };
+    var onKey = function (e) { if (e.key === 'Escape') close(); };
+    document.addEventListener('keydown', onKey);
+    $('[data-x]', root).onclick = close;
+    $('.overlay', root).addEventListener('mousedown', function (e) { if (e.target.classList.contains('overlay')) close(); });
+    var form = $('form', root), ok = $('[data-ok]', root);
+    form.addEventListener('submit', function (e) { e.preventDefault(); if (ok) ok.click(); });
+    if (ok) ok.onclick = function () {
+      ok.disabled = true;
+      $('.merr', root).innerHTML = '';
+      Promise.resolve().then(function () { return opts.onConfirm(form); }).then(function (msg) {
+        close();
+        if (msg) toast(msg);
+      }).catch(function (e) {
+        ok.disabled = false;
+        $('.merr', root).innerHTML = '<div class="err">' + ic('alert') + '<span>' + esc(e.message) + '</span></div>';
+      });
+    };
+    if (opts.onOpen) opts.onOpen(form);
+    var f1 = $('input:not([type=hidden]):not([type=checkbox]):not([type=radio]):not([type=range]):not([type=file]), textarea', form);
+    (f1 || ok || $('[data-x]', root)).focus();
+  }
+  // a short "where the money goes" block for confirm dialogs (radical transparency)
+  function moves(lines) {
+    return '<div class="moneymove">' + lines.map(function (l) { return '<div><span>' + esc(l[0]) + '</span><b>' + esc(l[1]) + '</b></div>'; }).join('') + '</div>';
+  }
+
+  /* ---------------- theme: light, dark, or follow the device ---------------- */
+  var Theme = {
+    get: function () { return Store.get('hf-theme') || 'auto'; },
+    set: function (t) { Store.set('hf-theme', t); this.apply(); },
+    apply: function () {
+      var t = this.get();
+      var dark = t === 'dark' || (t === 'auto' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+      document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+      $$('[data-theme-set]').forEach(function (b) { var on = b.getAttribute('data-theme-set') === t; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
+    }
+  };
+  Theme.apply();
+  if (window.matchMedia) { var mq = window.matchMedia('(prefers-color-scheme: dark)'); (mq.addEventListener ? mq.addEventListener('change', function () { Theme.apply(); }) : mq.addListener(function () { Theme.apply(); })); }
+  function themeSwitch() {
+    return '<div class="themes" role="group" aria-label="Colour theme">' + [['light', 'sun', 'Light'], ['dark', 'moon', 'Dark'], ['auto', 'auto', 'Match device']].map(function (t) {
+      return '<button data-theme-set="' + t[0] + '" title="' + t[2] + '" aria-label="' + t[2] + ' theme">' + ic(t[1]) + '</button>';
+    }).join('') + '</div>';
+  }
+
+  /* ---------------- state + routing ---------------- */
+  var S = { me: null, filter: 'open', q: '', page: 1, open: {}, tab: {}, flash: null };
+  function route() {
+    var h = location.hash.replace(/^#\/?/, '');
+    if (h.indexOf('g-') === 0) return finishGoogle(h.slice(2));
+    // links from emails work whether or not you're signed in
+    if (h.indexOf('verify-') === 0) return finishVerify(h.slice(7));
+    if (h.indexOf('reset-') === 0) return renderReset(h.slice(6));
+    if (h === 'forgot') return renderForgot();
+    if (h === 'outbox') return renderOutbox();
+    if (h.indexOf('gerror-') === 0) {
+      var why = { cancelled: 'Google sign-in was cancelled.', expired: 'That sign-in attempt expired. Please try again.', failed: 'Google sign-in didn\'t work. Please try again.' }[h.slice(7)] || 'Google sign-in didn\'t work.';
+      history.replaceState(null, '', location.pathname + '#login');
+      renderAuth('login'); return toast(why, true);
+    }
+    if (!Api.token) { Live.stop(); return (h === 'login' || h === 'signup') ? renderAuth(h) : renderHome(); }
+    if (h === 'login' || h === 'signup') { location.hash = ''; return; }
+    window.onscroll = null;
+    loadMe().then(function () {
+      Live.start();
+      var view = h.indexOf('c-') === 0 ? 'contract' : h.indexOf('ac-') === 0 ? 'admin' : h.indexOf('u-') === 0 ? 'person'
+        : ['new', 'wallet', 'profile', 'settings', 'admin'].indexOf(h) >= 0 ? h : 'home';
+      shell(view);
+      if (view === 'contract') return renderContract(h.slice(2));
+      if (h.indexOf('ac-') === 0) return renderContract(h.slice(3), true);
+      if (view === 'person') return renderPerson(h.slice(2));
+      if (view === 'new') return renderNew();
+      if (view === 'wallet') return renderWallet();
+      if (view === 'profile') return renderProfile();
+      if (view === 'settings') return renderSettings();
+      if (view === 'admin') return renderAdmin();
+      return renderDash();
+    }).catch(function (e) {
+      if (e.status === 401 || e.status === 403) { Api.setToken(null); Live.stop(); if (e.status === 403) toast(e.message, true); return renderHome(); }
+      $('#app').innerHTML = '<div class="content"><div class="err">' + esc(e.message) + '</div><p><button class="btn" data-retry>Try again</button></p></div>';
+      var rb = $('[data-retry]'); if (rb) rb.onclick = route;
+    });
+  }
+  function loadMe() { return Api.call('GET', '/api/me').then(function (m) { S.me = m; return m; }); }
+  function go(hash) { if (location.hash === hash || (hash === '#' && !location.hash)) route(); else location.hash = hash; }
+  function loginAs(email, pw) {
+    return Api.call('POST', '/api/login', { email: email, password: pw }).then(function (r) { Api.setToken(r.token); });
+  }
+
+  function renderBanner() {
+    $('#banner').innerHTML = Api.mode === 'local'
+      ? '<div class="demo"><span>Demo mode: everything runs in your browser and is saved only here. No real money moves.</span><button data-reset>Reset demo</button></div>' : '';
+    var b = $('[data-reset]');
+    if (b) b.onclick = function () {
+      modal({ title: 'Reset the demo?', confirm: 'Erase demo data', danger: true, body: '<p>All contracts, wallets and accounts in this browser go back to the starting state.</p>', onConfirm: function () { Api.resetLocal(); } });
+    };
+  }
+
+  var DEMO = [['client@demo.in', 'Riya', 'client', 'Client'], ['freelancer@demo.in', 'Arjun', 'freelancer', 'Freelancer'],
+    ['freelancer2@demo.in', 'Kabir', 'freelancer', 'Second freelancer'], ['arbitrator@demo.in', 'Meera', 'arbitrator', 'Arbitrator'], ['admin@demo.in', 'Asha', 'admin', 'Admin']];
+
+  /* ---------------- app shell ---------------- */
+  function shell(view) {
+    var m = S.me, u = m.user, off = m.clockOffsetDays;
+    var flags = m.flags || Api.flags, isDemo = flags.demo && /@demo\.in$/.test(u.email);
+    $('#app').innerHTML = '<div class="shell"><aside class="side" aria-label="Main">' +
+      '<a class="brand" href="#"><span class="mk">' + MARK + '</span>Holdfast</a>' +
+      '<a class="navi ' + (view === 'home' || view === 'contract' ? 'on' : '') + '" href="#">' + ic('home') + '<span class="lbl">Contracts</span></a>' +
+      '<a class="navi ' + (view === 'wallet' ? 'on' : '') + '" href="#wallet">' + ic('wallet') + '<span class="lbl">Wallet</span></a>' +
+      '<a class="navi ' + (view === 'profile' ? 'on' : '') + '" href="#profile">' + ic('user') + '<span class="lbl">Profile</span></a>' +
+      '<a class="navi ' + (view === 'settings' ? 'on' : '') + '" href="#settings">' + ic('gear') + '<span class="lbl">Settings</span></a>' +
+      (m.isAdmin ? '<a class="navi ' + (view === 'admin' ? 'on' : '') + '" href="#admin">' + ic('shield') + '<span class="lbl">Admin</span></a>' : '') +
+      '<button class="navi" data-notif>' + ic('bell') + '<span class="lbl">Notifications</span>' + (m.unread ? '<span class="count">' + m.unread + '</span>' : '') + '</button>' +
+      (u.role === 'client' ? '<a class="navi ' + (view === 'new' ? 'on' : '') + '" href="#new">' + ic('plus') + '<span class="lbl">New contract</span></a>' : '') +
+      '<div class="grow"></div>' +
+      (flags.demo ? '<div class="clockbox" title="Review windows and inactivity limits take days. Move time forward to watch them work."><div>Demo clock: <b>' + (off ? off + ' days ahead' : 'today') + '</b></div>' +
+      '<div class="row"><button data-adv="1">+1 day</button><button data-adv="7">+1 week</button></div></div>' : '') + themeSwitch() +
+      '<div class="me"><span class="av ' + u.role + '">' + initials(u.name) + '</span><div class="who"><b>' + esc(u.name) + '</b><span class="tiny muted">' + rs(u.wallet) + ' in wallet</span>' +
+      '</div><button class="btn quiet sm" data-logout title="Log out" aria-label="Log out">' + ic('logout') + '</button>' +
+      (isDemo ? '<select data-switch aria-label="Switch demo account">' + DEMO.map(function (d) { return '<option value="' + d[0] + '"' + (d[0] === u.email ? ' selected' : '') + '>' + d[1] + ', ' + d[2] + '</option>'; }).join('') + '</select>' : '') + '</div>' +
+      '</aside><main class="content"><div id="verifybar">' + verifyBar(u, flags) + '</div><div id="content"></div></main></div>';
+    $$('[data-adv]').forEach(function (b) {
+      b.onclick = function () {
+        Api.call('POST', '/api/clock/advance', { days: Number(b.getAttribute('data-adv')) }).then(function () {
+          toast('Moved time forward ' + b.textContent.slice(1) + '. Timers have run.');
+          route();
+        }).catch(function (e) { toast(e.message, true); });
+      };
+    });
+    $('[data-logout]').onclick = function () { Api.call('POST', '/api/logout').catch(function () {}).then(function () { Api.setToken(null); Live.stop(); location.hash = ''; route(); }); };
+    var rv = $('[data-resend]');
+    if (rv) rv.onclick = function () { Api.call('POST', '/api/verify/resend').then(function () { toast('Verification email sent to ' + (u.pendingEmail || u.email)); }).catch(function (e) { toast(e.message, true); }); };
+    $('[data-notif]').onclick = openDrawer;
+    $$('[data-theme-set]').forEach(function (b) { b.onclick = function () { Theme.set(b.getAttribute('data-theme-set')); }; });
+    Theme.apply();
+    var sw = $('[data-switch]');
+    if (sw) sw.onchange = function () {
+      loginAs(sw.value, 'demo123').then(function () {
+        if (['#new', '#wallet', '#admin', '#settings'].indexOf(location.hash) >= 0) location.hash = '';
+        route();
+      }).catch(function (e) { toast(e.message, true); });
+    };
+  }
+  function verifyBar(u, flags) {
+    if (u.emailVerified && !u.pendingEmail) return '';
+    var target = u.pendingEmail || u.email;
+    return '<div class="banner-line vault verify">' + ic('mail') + '<span>' + (u.pendingEmail ? 'Confirm your new email, <b>' + esc(target) + '</b>. Until then, you keep using ' + esc(u.email) + '.'
+      : 'Confirm your email, <b>' + esc(target) + '</b>, to create or accept contracts. We sent you a link.') + '</span>' +
+      '<span class="row" style="gap:8px">' + (flags.mail === 'outbox' && flags.demo ? '<a class="btn sm" href="#outbox">Open demo mailbox</a>' : '') + '<button class="btn sm quiet" data-resend>Resend link</button></span></div>';
+  }
+  function skeleton() {
+    $('#content').innerHTML = '<div class="skel" style="height:34px;width:40%"></div><div class="skel" style="height:64px;margin-top:24px"></div><div class="skel" style="height:220px;margin-top:16px"></div>';
+  }
+
+  function openDrawer() {
+    var list = S.me.notifications;
+    var root = document.createElement('div');
+    root.innerHTML = '<div class="drawer-bg"></div><aside class="drawer" role="dialog" aria-label="Notifications"><div class="hd"><h2>Notifications</h2><button class="btn quiet sm" data-close aria-label="Close">' + ic('x') + '</button></div><div class="bd">' +
+      (list.length ? list.map(function (n) {
+        return '<button class="note ' + (n.read ? '' : 'unread') + '" data-c="' + esc(n.contractId || '') + '">' + esc(n.text) + '<div class="when">' + fmtDate(n.at) + '</div></button>';
+      }).join('') : '<p class="muted" style="padding:20px">Nothing yet. Updates about your contracts appear here.</p>') + '</div></aside>';
+    document.body.appendChild(root);
+    var close = function () { root.remove(); document.removeEventListener('keydown', key); };
+    var key = function (e) { if (e.key === 'Escape') close(); };
+    document.addEventListener('keydown', key);
+    $('.drawer-bg', root).onclick = close;
+    $('[data-close]', root).onclick = close;
+    $('[data-close]', root).focus();
+    $$('.note', root).forEach(function (n) { n.onclick = function () { var c = n.getAttribute('data-c'); close(); if (c) go('#c-' + c); }; });
+    Api.call('POST', '/api/notifications/read').then(function () { var d = $('[data-notif] .count'); if (d) d.remove(); S.me.unread = 0; }).catch(function () {});
+  }
+
+  /* ---------------- public site: navbar, home page, auth page ---------------- */
+  var demoTimer = null;
+  function navbar(page) {
+    var links = [['how', 'How it works'], ['protect', 'Protection'], ['disputes', 'Disputes'], ['faq', 'FAQ']];
+    var dark = document.documentElement.getAttribute('data-theme') === 'dark';
+    return '<header class="topnav" id="topnav"><div class="topnav-in">' +
+      '<a class="brand" href="#" aria-label="Holdfast home"><span class="mk">' + MARK + '</span>Holdfast</a>' +
+      '<nav class="toplinks" aria-label="Main">' + links.map(function (l) { return '<button data-scroll="' + l[0] + '">' + l[1] + '</button>'; }).join('') + '</nav>' +
+      '<div class="topactions">' +
+      '<button class="iconbtn" data-themetoggle aria-label="Switch to ' + (dark ? 'light' : 'dark') + ' mode" title="Switch to ' + (dark ? 'light' : 'dark') + ' mode">' + ic(dark ? 'sun' : 'moon') + '</button>' +
+      (page === 'login' ? '' : '<a class="btn quiet hide-sm" href="#login">Log in</a>') +
+      (page === 'signup' ? '' : '<a class="btn primary hide-sm" href="#signup">Get started</a>') +
+      '<button class="iconbtn show-sm" data-menu aria-expanded="false" aria-controls="navdrawer" aria-label="Open menu">' + ic('menu') + '</button></div></div>' +
+      '<div class="navdrawer" id="navdrawer" hidden>' + links.map(function (l) { return '<button data-scroll="' + l[0] + '">' + l[1] + '</button>'; }).join('') +
+      '<div class="row" style="margin-top:8px"><a class="btn" href="#login" style="flex:1">Log in</a><a class="btn primary" href="#signup" style="flex:1">Get started</a></div></div></header>';
+  }
+  function bindNavbar() {
+    var nav = $('#topnav');
+    var onScroll = function () { if (nav) nav.classList.toggle('scrolled', window.scrollY > 8); };
+    window.onscroll = onScroll; onScroll();
+    $$('[data-scroll]').forEach(function (b) {
+      b.onclick = function () {
+        var id = b.getAttribute('data-scroll');
+        var d = $('#navdrawer'); if (d) { d.hidden = true; var m = $('[data-menu]'); if (m) m.setAttribute('aria-expanded', 'false'); }
+        var el = document.getElementById(id);
+        if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        else { S.scrollTo = id; go('#'); }
+      };
+    });
+    var t = $('[data-themetoggle]');
+    if (t) t.onclick = function () { Theme.set(document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark'); route(); };
+    var mb = $('[data-menu]');
+    if (mb) mb.onclick = function () { var d = $('#navdrawer'); d.hidden = !d.hidden; mb.setAttribute('aria-expanded', String(!d.hidden)); };
+  }
+
+  function renderHome() {
+    if (demoTimer) clearInterval(demoTimer);
+    var tick = ic('check');
+    var STORIES = [
+      { t: 'The advance disappears', segs: ['s-paid', 's-gone', 's-gone'], s: 'The client pays ₹20,000 up front. The work stops halfway. The freelancer stops replying, and the money is gone.',
+        f: 'No advances. Money waits in escrow, and a freelancer who goes quiet on funded work loses their deposit to the client.' },
+      { t: 'The client goes quiet', segs: ['s-done', 's-done', 's-gone'], s: 'The freelancer delivers everything. The client stops replying. The invoice stays unpaid for months.',
+        f: 'Money is locked before work starts, and it releases to the freelancer automatically if the client doesn\'t respond in time.' }
+    ];
+    var FLOW = [
+      ['Agree on milestones', 'Split the project into milestones. Each one gets a price, a due date and a "done when" checklist.'],
+      ['Lock the money', 'The client puts the first milestone\'s money into escrow. The freelancer only starts on funded work.'],
+      ['Deliver the work', 'The freelancer submits. The client sees a preview; the full files unlock when the milestone is paid.'],
+      ['Release and repeat', 'The client approves and funds the next milestone in the same step, and the payment goes out.']
+    ];
+    var CLIENT = ['Pay one milestone at a time, never the whole project up front', 'Get your money back if the freelancer goes silent, plus their deposit', 'Hand the work to someone new with every check-in and file attached', 'Judge the work against a checklist you both agreed to'];
+    var FREEL = ['See the money in escrow before you start any milestone', 'Get paid automatically if the client ignores your submission', 'Keep full files locked until you are paid', 'Collect the agreed cancellation fee if a client walks away'];
+    var LADDER = [['Negotiate', 'Both sides make offers. Most disagreements end here.'], ['Evidence review', 'The record is scored point by point: checklist, deadlines, check-ins, files.'], ['Jury', 'Independent arbitrators vote. The middle vote decides.'], ['Split', 'The money can be divided, so nobody has to lose everything.']];
+    var METHODS = [
+      { name: 'Advance up front', who: 'The client carries the risk', pos: 12, cls: 'bad', rows: [
+        ['bad', 'The freelancer disappears', 'The client loses the advance.'],
+        ['part', 'The client stops replying', 'The freelancer keeps only the advance.'],
+        ['bad', 'You disagree on the work', 'No process. It ends in an argument.'],
+        ['bad', 'Someone quits halfway', 'The work starts over from scratch.']] },
+      { name: 'Pay at the end', who: 'The freelancer carries the risk', pos: 88, cls: 'bad', rows: [
+        ['part', 'The freelancer disappears', 'The client loses time, but not money.'],
+        ['bad', 'The client stops replying', 'The freelancer loses all the work.'],
+        ['bad', 'You disagree on the work', 'No process. It ends in an argument.'],
+        ['bad', 'Someone quits halfway', 'The work starts over from scratch.']] },
+      { name: 'Holdfast', who: 'Neither side can be left with nothing', pos: 50, cls: 'good', hl: true, rows: [
+        ['good', 'The freelancer disappears', 'The escrow comes back, plus the freelancer\'s deposit.'],
+        ['good', 'The client stops replying', 'Payment releases automatically after the review window.'],
+        ['good', 'You disagree on the work', 'Offers, an evidence review, then a jury. The money can be split.'],
+        ['good', 'Someone quits halfway', 'Every check-in and file passes to the next freelancer.']] }
+    ];
+    var FAQ = [
+      ['Is my money safe?', 'In this demo, no real money moves: it uses practice money so you can try every scenario. For a real launch, payments would be held by a licensed escrow bank partner, never by the app itself.'],
+      ['What happens if the client never responds?', 'Every submission starts a review clock (7 days by default). If the client doesn\'t approve, ask for changes or open a dispute in that time, the payment releases to the freelancer automatically.'],
+      ['What if the freelancer disappears?', 'Freelancers post check-ins while they work. If they go quiet on funded work past the agreed limit, they\'re removed, the client gets the escrow back plus the freelancer\'s deposit, and the work can be reassigned with everything handed over.'],
+      ['Who decides a dispute?', 'First the two of you, by making offers. If that fails, a points-based review of the evidence recommends a split. If either side rejects it, a jury of arbitrators votes, and the middle vote is final.'],
+      ['Can I use it with clients or freelancers I found myself?', 'Yes. Invite anyone by email. Holdfast isn\'t a marketplace; it protects the deal you already have.'],
+      ['What does it cost?', 'The demo is free. Fees for real payments haven\'t been set yet.']
+    ];
+    $('#app').innerHTML = navbar('home') + '<main class="home">' +
+      // hero
+      '<section class="hhero"><div class="hcopy"><h1>Freelance work where nobody gets ghosted.</h1>' +
+      '<p class="lede">The money for each milestone is locked before work starts and released when the work is approved. Freelancers can\'t vanish with an advance. Clients can\'t vanish without paying.</p>' +
+      '<div class="cta-row"><a class="btn primary lg" href="#login">Try the live demo</a><a class="btn lg" href="#signup">Create an account</a></div>' +
+      '<ul class="assure">' + ['No advance payments', 'Auto-release if the client goes silent', 'A deposit protects the client'].map(function (x) { return '<li>' + tick + x + '</li>'; }).join('') + '</ul></div>' +
+      '<div class="hvisual" aria-label="Animated example of a Holdfast contract"><div class="appwin"><div class="appwin-top"><div><b>Portfolio website</b><span class="muted small">Riya hires Arjun</span></div><span class="money">₹55,000</span></div>' +
+      '<div class="strip lg" id="hs">' + [['Design', 15000], ['Build', 30000], ['Launch', 10000]].map(function (x, i) {
+        return '<div class="seg s-unfunded" style="flex:' + x[1] + '" data-i="' + i + '"><span class="amt">' + rs(x[1]) + '</span></div>';
+      }).join('') + '</div>' +
+      '<div class="strip-labels"><div style="flex:15000"><b>Design</b></div><div style="flex:30000"><b>Build</b></div><div style="flex:10000"><b>Launch</b></div></div>' +
+      '<div class="cap" aria-live="polite"><span id="hcap">Riya hires Arjun for a ₹55,000 website, in three milestones.</span></div>' +
+      '<div class="stepdots" id="hdots">' + [0, 1, 2, 3, 4, 5].map(function (i) { return '<span data-d="' + i + '"></span>'; }).join('') + '</div></div></div></section>' +
+      // problem
+      '<section class="hsec" id="problem"><div class="hhead"><h2>Freelance deals break in two ways</h2><p>Either side can walk away with the other\'s time or money. Holdfast closes both gaps.</p></div>' +
+      '<div class="stories">' + STORIES.map(function (st) {
+        return '<article class="story"><div class="strip md broken">' + st.segs.map(function (c) { return '<div class="seg ' + c + '" style="flex:1"></div>'; }).join('') + '</div>' +
+          '<h3>' + st.t + '</h3><p>' + st.s + '</p><div class="fix">' + ic('shield') + '<span><b>With Holdfast:</b> ' + st.f + '</span></div></article>';
+      }).join('') + '</div></section>' +
+      // how
+      '<section class="hsec" id="how"><div class="hhead"><h2>How it works</h2><p>Four steps, repeated for every milestone.</p></div>' +
+      '<ol class="flow">' + FLOW.map(function (f, i) { return '<li><span class="n">' + (i + 1) + '</span><h3>' + f[0] + '</h3><p>' + f[1] + '</p></li>'; }).join('') + '</ol></section>' +
+      // protection
+      '<section class="hsec" id="protect"><div class="hhead"><h2>Protection on both sides</h2><p>Most platforms protect one side. Holdfast\'s rules are written so neither side can take advantage of the other.</p></div>' +
+      '<div class="sides"><div class="sidecol"><div class="sidehead"><span class="av client">C</span><h3>If you hire</h3></div><ul>' + CLIENT.map(function (x) { return '<li>' + tick + x + '</li>'; }).join('') + '</ul></div>' +
+      '<div class="sidecol"><div class="sidehead"><span class="av freelancer">F</span><h3>If you freelance</h3></div><ul>' + FREEL.map(function (x) { return '<li>' + tick + x + '</li>'; }).join('') + '</ul></div></div></section>' +
+      // disputes
+      '<section class="hsec" id="disputes"><div class="hhead"><h2>When you disagree</h2><p>Every dispute climbs the same four steps, and every step is recorded in a log nobody can quietly edit.</p></div>' +
+      '<ol class="ladder-h">' + LADDER.map(function (l, i) { return '<li><span class="n">' + (i + 1) + '</span><h3>' + l[0] + '</h3><p>' + l[1] + '</p></li>'; }).join('') + '</ol>' +
+      '<div class="splitdemo"><div class="small muted">Example outcome on a ₹15,000 milestone</div>' + splitBar(15000, 70, 'Example') + '</div></section>' +
+      // compare
+      '<section class="hsec" id="compare"><div class="hhead"><h2>What happens when things go wrong</h2><p>The usual ways to pay leave one side exposed. Here\'s how each one handles the four most common problems.</p></div>' +
+      '<div class="methods">' + METHODS.map(function (m) {
+        var icon = { good: 'check', part: 'minus', bad: 'x' }, word = { good: 'Protected', part: 'Partly protected', bad: 'Not protected' };
+        return '<article class="method' + (m.hl ? ' hl' : '') + '">' +
+          '<div class="mhead"><h3>' + m.name + '</h3>' + (m.hl ? '<span class="chip vault">Both sides protected</span>' : '') + '</div>' +
+          '<div class="meter ' + m.cls + '" role="img" aria-label="' + esc(m.who) + '"><div class="track"><span class="mid"></span><span class="dot" style="left:' + m.pos + '%"></span></div>' +
+          '<div class="ends"><span>Client at risk</span><span>Freelancer at risk</span></div><p class="who">' + m.who + '</p></div>' +
+          '<ul class="outcomes">' + m.rows.map(function (r) {
+            return '<li class="' + r[0] + '"><span class="oi" title="' + word[r[0]] + '">' + ic(icon[r[0]]) + '<span class="sr">' + word[r[0]] + ':</span></span><div><b>' + r[1] + '</b><span>' + r[2] + '</span></div></li>';
+          }).join('') + '</ul></article>';
+      }).join('') + '</div></section>' +
+      // faq
+      '<section class="hsec" id="faq"><div class="hhead"><h2>Questions</h2></div><div class="faq">' + FAQ.map(function (q) {
+        return '<details><summary>' + q[0] + ic('chev') + '</summary><p>' + q[1] + '</p></details>';
+      }).join('') + '</div></section>' +
+      // final cta
+      '<section class="finalcta"><div><h2>See it work in two minutes</h2><p>Log in as the client, then switch to the freelancer, and play a whole contract from both sides. Move the clock forward to watch the protections kick in.</p></div>' +
+      '<div class="cta-row"><a class="btn primary lg" href="#login">Try the live demo</a><a class="btn lg ghost-light" href="#signup">Create an account</a></div></section>' +
+      '</main>' + footer();
+    bindNavbar();
+    if (S.scrollTo) { var el = document.getElementById(S.scrollTo); S.scrollTo = null; if (el) setTimeout(function () { el.scrollIntoView({ block: 'start' }); }, 30); }
+    else window.scrollTo(0, 0);
+    // the one orchestrated animation: a contract playing out in the strip
+    var STEPS = [
+      [['s-unfunded', 's-unfunded', 's-unfunded'], 'Riya hires Arjun for a ₹55,000 website, in three milestones.'],
+      [['s-locked', 's-unfunded', 's-unfunded'], 'Riya locks ₹15,000 in escrow. Arjun can see it\'s there, so he starts.'],
+      [['s-review', 's-unfunded', 's-unfunded'], 'Arjun submits the design. The full files stay locked until he\'s paid.'],
+      [['s-paid', 's-locked', 's-unfunded'], 'Riya approves and funds Build at the same time. ₹15,000 goes to Arjun.'],
+      [['s-paid', 's-review', 's-unfunded'], 'Arjun submits the build. Riya goes quiet for 7 days…'],
+      [['s-paid', 's-paid', 's-unfunded'], '…so the ₹30,000 releases automatically. Silence never costs the freelancer.']
+    ];
+    var k = 0;
+    function show() {
+      var i = k % STEPS.length, st = STEPS[i];
+      $$('#hs .seg').forEach(function (el, j) { el.className = 'seg ' + st[0][j]; });
+      var cap = $('#hcap'); if (cap) cap.textContent = st[1];
+      $$('#hdots span').forEach(function (d, j) { d.classList.toggle('on', j === i); });
+      k++;
+    }
+    var reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (reduce) { k = 3; show(); } else { show(); demoTimer = setInterval(function () { if (!$('#hs')) return clearInterval(demoTimer); show(); }, 2800); }
+  }
+  function footer() {
+    return '<footer class="foot"><div class="foot-in"><div><a class="brand" href="#"><span class="mk">' + MARK + '</span>Holdfast</a>' +
+      '<p class="small muted" style="margin-top:10px;max-width:40ch">Milestone escrow for freelancers and clients. A holdfast is a clamp that grips work firmly in place; we do the same with money.</p></div>' +
+      '<nav class="footlinks" aria-label="Footer"><button data-scroll="how">How it works</button><button data-scroll="protect">Protection</button><button data-scroll="disputes">Disputes</button><button data-scroll="faq">FAQ</button><a href="#login">Log in</a></nav></div>' +
+      '<div class="foot-note small muted">This is a working prototype. No real money moves. © 2026 Holdfast</div></footer>';
+  }
+
+  var GLOGO = '<svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true"><path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34.1 6.1 29.3 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.3-.1-2.4-.4-3.5z"/><path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34.1 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-7.9l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C37 39.2 44 34 44 24c0-1.3-.1-2.4-.4-3.5z"/></svg>';
+  function googleButton() {
+    if (Api.mode === 'server' && Api.google) return '<a class="btn gbtn block" href="/auth/google">' + GLOGO + 'Continue with Google</a>';
+    var why = Api.mode === 'server' ? 'Google sign-in is off. Add a Google client ID to the .env file to turn it on (see README).' : 'Google sign-in works in the full version (node server.js) once you add a Google client ID. This hosted demo can\'t connect to Google.';
+    return '<button class="btn gbtn block" type="button" disabled aria-describedby="gnote">' + GLOGO + 'Continue with Google</button><p class="tiny muted" id="gnote" style="margin:8px 0 0">' + why + '</p>';
+  }
+
+  // Back from Google: swap the one-time code for a session, or ask a new user how they'll use Holdfast
+  function finishGoogle(code) {
+    history.replaceState(null, '', location.pathname + '#');
+    Api.call('POST', '/api/google/exchange', { code: code }).then(function (r) {
+      if (r.token) { Api.setToken(r.token); toast('Signed in with Google'); return route(); }
+      renderGoogleSignup(code, r);
+    }).catch(function (e) { renderAuth('login'); toast(e.message, true); });
+  }
+  function renderGoogleSignup(code, info) {
+    var ROLES = [['client', 'Hire freelancers', 'Create contracts, fund milestones and approve work.'], ['freelancer', 'Work as a freelancer', 'Accept contracts and get paid for each approved milestone.'], ['arbitrator', 'Judge disputes', 'Review evidence and vote on fair splits.']];
+    $('#app').innerHTML = navbar('signup') + '<main class="authpage"><div class="auth" style="max-width:520px;margin:0 auto">' +
+      '<div class="row" style="gap:12px;margin-bottom:6px">' + GLOGO + '<span class="small muted">Signed in with Google as <b style="color:var(--ink)">' + esc(info.email) + '</b></span></div>' +
+      '<h1 style="font-size:30px;margin:14px 0 6px">Welcome, ' + esc(first(info.name)) + '</h1><p class="muted">One last step: how will you use Holdfast?</p>' +
+      '<form id="gform">' + ROLES.map(function (r, i) {
+        return '<label class="choice"><input type="radio" name="role" value="' + r[0] + '"' + (i === 0 ? ' checked' : '') + '><div><b>' + r[1] + '</b><div class="small muted">' + r[2] + '</div></div></label>';
+      }).join('') + '<button class="btn primary block" style="margin-top:12px">Create my account</button><div class="aerr" aria-live="assertive"></div></form>' +
+      '<p class="tiny muted" style="margin:12px 0 0">You can use a different email later to have both a client and a freelancer account.</p></div></main>' + footer();
+    bindNavbar();
+    $('#gform').onsubmit = function (e) {
+      e.preventDefault();
+      Api.call('POST', '/api/google/complete', { code: code, role: $('input[name=role]:checked').value }).then(function (r) {
+        Api.setToken(r.token); toast('Account created'); go('#');
+      }).catch(function (er) { $('.aerr').innerHTML = '<div class="err">' + ic('alert') + '<span>' + esc(er.message) + '</span></div>'; });
+    };
+  }
+
+  function renderAuth(which) {
+    if (demoTimer) clearInterval(demoTimer);
+    var mode = which === 'signup' ? 'register' : 'login';
+    $('#app').innerHTML = navbar(which) + '<main class="authpage"><div class="authgrid">' +
+      '<div class="authside"><h1>' + (mode === 'login' ? 'Welcome back' : 'Create your account') + '</h1>' +
+      '<p class="lede">' + (mode === 'login' ? (Api.flags.demo ? 'Log in to see your contracts, or jump straight in with a demo account.' : 'Log in to see your contracts.') : 'Pick how you\'ll use Holdfast. You can create both a client and a freelancer account with different emails.') + '</p>' +
+      (Api.flags.demo ? '<div class="tryit"><h3>Fastest way to try it</h3><ol class="small"><li>Log in as <b>Riya</b> (client) and create a contract for Arjun.</li><li>Switch to <b>Arjun</b> from the account menu and accept it.</li><li>Fund, submit, approve, or dispute, and move the clock forward to see what happens when someone goes quiet.</li></ol></div>'
+        : '<div class="tryit"><h3>What you get</h3><ol class="small"><li>Each milestone is paid into escrow before work starts.</li><li>Money is released when the work is approved, or automatically if the client goes silent.</li><li>Disputes are settled step by step, with every point shown.</li></ol></div>') + '</div>' +
+      '<div class="auth"><div class="seg-tabs" role="tablist"><a role="tab" class="' + (mode === 'login' ? 'on' : '') + '" href="#login">Log in</a><a role="tab" class="' + (mode === 'register' ? 'on' : '') + '" href="#signup">Create account</a></div>' +
+      googleButton() + '<div class="divider">or with email</div>' +
+      '<form id="authform" novalidate>' + (mode === 'register'
+        ? '<div class="field"><label for="a-name">Your name</label><input id="a-name" name="name" autocomplete="name"></div>' +
+        '<div class="field"><label for="a-role">I want to</label><select id="a-role" name="role"><option value="client">Hire freelancers</option><option value="freelancer">Work as a freelancer</option><option value="arbitrator">Judge disputes as an arbitrator</option></select></div>' : '') +
+      '<div class="field"><label for="a-email">Email</label><input id="a-email" name="email" type="email" autocomplete="email"></div>' +
+      '<div class="field"><label for="a-pw">Password</label><input id="a-pw" name="password" type="password" autocomplete="' + (mode === 'login' ? 'current-password' : 'new-password') + '">' +
+      (mode === 'register' ? '<div class="help">At least 8 characters. Avoid common passwords.</div>' : '<div class="help"><a href="#forgot">Forgot your password?</a></div>') + '</div>' +
+      (mode === 'register' ? '<p class="tiny muted" style="margin:0 0 12px">By creating an account you agree to the terms of each contract you accept. Every agreement is recorded with a fingerprint of the exact terms.</p>' : '') +
+      '<button class="btn primary block">' + (mode === 'login' ? 'Log in' : 'Create account') + '</button><div class="aerr" aria-live="assertive"></div></form>' +
+      (Api.flags.demo ? '<div class="divider">or use a demo account</div><div class="roles">' +
+      DEMO.filter(function (d) { return d[2] !== 'admin'; }).map(function (d) { return '<button data-demo="' + d[0] + '"><span class="av sm ' + d[2] + '">' + d[1][0] + '</span><span><b>' + d[1] + '</b>' + d[3] + '</span></button>'; }).join('') +
+      '</div><p class="tiny muted" style="margin:12px 0 0">Demo accounts use the password demo123. The admin console demo is admin@demo.in.</p>' : '') + '</div></div></main>' + footer();
+    bindNavbar();
+    window.scrollTo(0, 0);
+    $('#authform').onsubmit = function (e) {
+      e.preventDefault();
+      var f = e.target, body = { email: f.email.value, password: f.password.value };
+      if (mode === 'register') { body.name = f.name.value; body.role = f.role.value; }
+      var btn = $('#authform .btn.primary'); btn.disabled = true;
+      Api.call('POST', '/api/' + mode, body).then(function (r) { Api.setToken(r.token); if (r.verifyEmailSent) toast('Account created. Check your email for a link to confirm it.'); go('#'); })
+        .catch(function (er) { btn.disabled = false; throw er; })
+        .catch(function (er) { $('.aerr').innerHTML = '<div class="err">' + ic('alert') + '<span>' + esc(er.message) + '</span></div>'; });
+    };
+    $$('[data-demo]').forEach(function (b) {
+      b.onclick = function () { loginAs(b.getAttribute('data-demo'), 'demo123').then(function () { go('#'); }).catch(function (er) { toast(er.message, true); }); };
+    });
+    var first = $('#a-name') || $('#a-email'); if (first) first.focus({ preventScroll: true });
+  }
+
+  /* ---------------- next steps: what's waiting, and the one button for it ---------------- */
+  function nextSteps(c) {
+    var r = c.myRole, out = [], now = c.now;
+    function add(text, opt) { out.push(Object.assign({ text: text, tone: '', mine: false, act: null, cta: null }, opt || {})); }
+    if (c.status === 'invited') {
+      if (r === 'invitee') add(c.previousFreelancers.length ? 'You\'re invited to take over this project. The previous work is in the handover pack.' : 'You\'re invited to this contract. Review the milestones and terms.', { mine: true, act: 'accept', cta: c.stake.amount ? 'Accept and place deposit' : 'Accept contract' });
+      else add('Waiting for ' + c.invitedEmail + ' to accept.');
+      return out;
+    }
+    if (c.status === 'needs_freelancer') {
+      if (r === 'client') add('Your freelancer left, and their escrow came back to you. Offer the remaining work to someone else.', { mine: true, tone: 'danger', act: 'reassign', cta: 'Reassign the work' });
+      return out;
+    }
+    if (c.status !== 'active') { add('This contract is closed. Its records stay available below.'); return out; }
+    c.milestones.forEach(function (m) {
+      if (m.status === 'submitted') {
+        if (r === 'client') add('Review "' + m.title + '". It releases automatically in ' + left(m.autoReleaseAt - now) + '.', { mine: true, act: 'open', mid: m.id, cta: 'Review the submission' });
+        else add('"' + m.title + '" is with the client. If they stay silent, it releases to you in ' + left(m.autoReleaseAt - now) + '.');
+      }
+      if (m.status === 'revision' && r === 'freelancer') add('The client asked for changes to "' + m.title + '".', { mine: true, act: 'submit', mid: m.id, cta: 'Resubmit work' });
+      if (m.status === 'funded' && r === 'freelancer') add('"' + m.title + '" is funded. Do the work and post check-ins as you go.', { mine: true, act: 'submit', mid: m.id, cta: 'Submit work' });
+      if (m.status === 'disputed') {
+        var d = m.dispute;
+        if (d.stage === 'jury') {
+          if (r === 'juror' && !d.iVoted) add('"' + m.title + '" needs your jury vote.', { mine: true, tone: 'danger', act: 'vote', mid: m.id, cta: 'Review and vote' });
+          else add('"' + m.title + '" is with the jury.');
+        } else if (r === 'client' || r === 'freelancer') add('"' + m.title + '" is in dispute: ' + (d.stage === 'review' ? 'the evidence review is ready.' : 'negotiation is open.'), { mine: true, tone: 'danger', act: 'open', mid: m.id, cta: 'Open the dispute' });
+      }
+    });
+    if (r === 'freelancer' && c.freelancerDeadline && c.freelancerDeadline - now < c.terms.inactivityDays / 2 * DAY) {
+      add('Post a check-in within ' + left(c.freelancerDeadline - now) + ', or you\'ll be removed and lose your deposit.', { mine: true, tone: 'danger', act: 'checkin', cta: 'Post a check-in' });
+    }
+    if (c.nextToFund && r === 'client') {
+      var nf = c.milestones.filter(function (m) { return m.id === c.nextToFund; })[0];
+      var busy = c.milestones.some(function (m) { return ['funded', 'revision', 'submitted', 'disputed'].indexOf(m.status) >= 0; });
+      if (!busy) add('Fund "' + nf.title + '" so work can continue.' + (c.clientDeadline ? ' Your freelancer can close the contract in ' + left(c.clientDeadline - now) + '.' : ''), { mine: true, act: 'fund', mid: nf.id, cta: 'Fund ' + rs(nf.amount) });
+    }
+    if (r === 'freelancer' && c.canEndGhosted) add('The client has been silent past the agreed limit. You can close the contract and collect the cancellation fee.', { mine: true, tone: 'danger', act: 'endGhosted', cta: 'Close the contract' });
+    if (!out.length) add(r === 'freelancer' ? 'Waiting for the client to fund the next milestone. Don\'t start until it\'s funded.' : 'Nothing needs you right now.');
+    return out;
+  }
+
+  /* ---------------- dashboard ---------------- */
+  function renderDash() {
+    skeleton();
+    var u = S.me.user, rep = S.me.reputation;
+    if (S.me.isAdmin) { go('#admin'); return; }
+    var qs = '?status=' + S.filter + '&page=' + S.page + '&per=20' + (S.q ? '&q=' + encodeURIComponent(S.q) : '');
+    Promise.all([Api.call('GET', '/api/contracts?status=open&per=100'), Api.call('GET', '/api/contracts' + qs)]).then(function (res) {
+      var openL = res[0].contracts, page = res[1], shown = page.contracts, turns = [];
+      openL.forEach(function (c) { nextSteps(c).forEach(function (s) { if (s.mine) turns.push({ c: c, s: s }); }); });
+      var held = openL.reduce(function (s, c) { return s + c.escrowHeld; }, 0);
+      var sum = u.role === 'client' ? [['In escrow', rs(held)], ['Wallet', rs(u.wallet)], ['Trust score', rep.isNew ? 'New' : rep.score]]
+        : u.role === 'freelancer' ? [['Secured for you in escrow', rs(held)], ['Earned', rs(rep.earned)], ['Trust score', rep.isNew ? 'New' : rep.score]]
+          : [['Cases judged', rep.casesJudged], ['Open cases', openL.length]];
+      var hello = u.role === 'client' ? 'Pay for approved work only, one milestone at a time.' : u.role === 'freelancer' ? 'Every milestone you work on is already paid into escrow.' : 'Review the evidence and vote on fair splits.';
+      var nothingAtAll = !openL.length && !shown.length && !S.q && S.filter === 'open' && S.page === 1;
+      $('#content').innerHTML =
+        '<div class="row between"><div><h1>Hi ' + esc(first(u.name)) + '</h1><p class="muted" style="margin:6px 0 0">' + hello + '</p></div>' +
+        (u.role === 'client' ? '<a class="btn primary" href="#new">' + ic('plus') + 'New contract</a>' : '') + '</div>' +
+        '<div class="summary">' + sum.map(function (s) { return '<div><div class="k">' + s[0] + '</div><div class="v">' + s[1] + '</div>' + (s[0] === 'Trust score' && !rep.isNew ? '<div class="tiny muted">' + trustFacts({ role: u.role, reputation: rep }) + '</div>' : '') + '</div>'; }).join('') + '</div>' +
+        '<div class="sec"><h2>Your turn</h2>' + (turns.length ? '<span class="chip signal">' + turns.length + '</span>' : '') + '</div>' +
+        (turns.length ? '<div class="turns">' + turns.map(function (t) {
+          return '<div class="turn ' + (t.s.tone === 'danger' ? 'danger' : '') + '"><div class="what"><b>' + esc(t.s.text) + '</b><span class="small muted">' + esc(t.c.title) + '</span></div>' +
+            '<a class="btn sm" href="#c-' + t.c.id + '" data-go-act="' + (t.s.act || '') + '" data-go-mid="' + (t.s.mid || '') + '">' + esc(t.s.cta || 'Open') + '</a></div>';
+        }).join('') + '</div>' : '<div class="calm">' + ic('check') + 'You\'re all caught up. Nothing is waiting on you.</div>') +
+        '<div class="sec"><h2>' + (u.role === 'arbitrator' ? 'Cases' : 'Contracts') + '</h2>' +
+        (nothingAtAll ? '' : '<div class="listtools"><form class="searchbox" id="csearch" role="search"><label class="sr" for="cq">Search contracts</label>' + ic('search') + '<input id="cq" name="q" placeholder="Search by title or person" value="' + esc(S.q) + '" autocomplete="off"></form>' +
+        '<div class="filters" role="group" aria-label="Filter contracts">' + [['open', 'Open'], ['closed', 'Closed'], ['all', 'All']].map(function (f) {
+          return '<button data-f="' + f[0] + '" class="' + (S.filter === f[0] ? 'on' : '') + '" aria-pressed="' + (S.filter === f[0]) + '">' + f[1] + '</button>';
+        }).join('') + '</div></div>') + '</div>' +
+        (shown.length ? '<div class="clist">' + shown.map(contractRow).join('') + '</div>' +
+          (page.pages > 1 ? '<div class="pager"><button class="btn sm" data-pg="-1"' + (page.page <= 1 ? ' disabled' : '') + '>Previous</button><span class="small muted">Page ' + page.page + ' of ' + page.pages + ', ' + page.total + ' contracts</span><button class="btn sm" data-pg="1"' + (page.page >= page.pages ? ' disabled' : '') + '>Next</button></div>' : '')
+          : (nothingAtAll ? emptyState(u.role) : '<p class="muted">' + (S.q ? 'No contracts match "' + esc(S.q) + '".' : 'No ' + (S.filter === 'all' ? '' : S.filter + ' ') + 'contracts.') + '</p>'));
+      $$('[data-f]').forEach(function (b) { b.onclick = function () { S.filter = b.getAttribute('data-f'); S.page = 1; renderDash(); }; });
+      $$('[data-pg]').forEach(function (b) { b.onclick = function () { S.page = Math.max(1, S.page + Number(b.getAttribute('data-pg'))); renderDash(); }; });
+      var sf = $('#csearch');
+      if (sf) {
+        var t = null, inp = $('#cq');
+        sf.onsubmit = function (e) { e.preventDefault(); };
+        inp.oninput = function () { clearTimeout(t); t = setTimeout(function () { S.q = inp.value.trim(); S.page = 1; renderDash(); }, 300); };
+        if (S.q || S.focusSearch) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); S.focusSearch = false; }
+        inp.onfocus = function () { S.focusSearch = true; }; inp.onblur = function () { S.focusSearch = false; };
+      }
+      $$('[data-go-act]').forEach(function (a) {
+        a.onclick = function () { S.pending = { act: a.getAttribute('data-go-act'), mid: a.getAttribute('data-go-mid') }; };
+      });
+    }).catch(function (e) { $('#content').innerHTML = '<div class="err">' + esc(e.message) + '</div>'; });
+  }
+  function emptyState(role) {
+    var ex = { milestones: [{ id: 'a', amount: 15000, status: 'paid' }, { id: 'b', amount: 30000, status: 'funded' }, { id: 'c', amount: 10000, status: 'unfunded' }].map(function (m) { return Object.assign({ title: '' }, m, { status: m.status === 'paid' ? 'released' : m.status }); }) };
+    if (role === 'client') return '<div class="empty">' + strip(ex, 'md') + '<h2>Start your first contract</h2><p>Split the project into milestones, write what "done" means for each one, and invite your freelancer by email.' + (Api.flags.demo ? ' To try it, invite freelancer@demo.in.' : '') + '</p><a class="btn primary" href="#new">' + ic('plus') + 'New contract</a></div>';
+    if (role === 'freelancer') return '<div class="empty">' + strip(ex, 'md') + '<h2>No contracts yet</h2><p>When a client invites ' + esc(S.me.user.email) + ', the invitation appears here. Accept it, and you\'ll only ever work on milestones that are already funded.</p></div>';
+    return '<div class="empty"><h2>No jury cases</h2><p>When a client and freelancer can\'t settle a dispute, and the evidence review doesn\'t settle it either, the case comes here for your vote.</p></div>';
+  }
+  function contractRow(c) {
+    var other = c.myRole === 'client' ? (c.freelancer ? c.freelancer.name : c.invitedEmail) : c.client.name;
+    var rel = c.myRole === 'client' ? 'with ' : 'for ';
+    return '<a class="crow" href="#c-' + c.id + '"><div><div class="t">' + esc(c.title) + '</div><div class="small muted">' + rel + esc(other) + '</div></div>' +
+      '<div>' + strip(c, 'sm') + '<div class="tiny muted" style="margin-top:6px">' + rs(c.released) + ' released of ' + rs(c.total) + (c.escrowHeld ? ', ' + rs(c.escrowHeld) + ' locked' : '') + '</div></div>' +
+      '<div class="right">' + cchip(c.status) + '</div></a>';
+  }
+
+  /* ---------------- new contract ---------------- */
+  function renderNew() {
+    if (S.me.user.role !== 'client') { go('#'); return; }
+    var ms = [
+      { title: 'Design', amount: 15000, dueDays: 7, revisionsAllowed: 2, checklist: 'Homepage design approved in Figma\nMobile layout included' },
+      { title: 'Build', amount: 30000, dueDays: 14, revisionsAllowed: 2, checklist: 'All pages built and responsive\nContact form sends email' },
+      { title: 'Launch', amount: 10000, dueDays: 5, revisionsAllowed: 1, checklist: 'Site live on client domain\nSource code handed over' }
+    ];
+    var terms = { stakePct: 10, reviewDays: 7, inactivityDays: 7, cancelFeePct: 20 };
+    var TERMS = [
+      ['stakePct', 'Freelancer deposit', '%', 0, 30, function (v, tot) { return 'The freelancer locks ' + rs(Math.round(tot * v / 100)) + ' while working. It goes to you if they abandon funded work, and back to them when the contract ends normally. Freelancers with 3+ clean completions skip it.'; }],
+      ['reviewDays', 'Review window', 'days', 1, 30, function (v) { return 'After each submission you have ' + v + ' days to approve, ask for changes or dispute. If you don\'t respond, the payment releases to the freelancer.'; }],
+      ['inactivityDays', 'Inactivity limit', 'days', 2, 60, function (v) { return 'If the freelancer posts nothing for ' + v + ' days on funded work, they\'re removed and you get the escrow and their deposit. If you leave the next milestone unfunded for ' + v + ' days, they can close the contract.'; }],
+      ['cancelFeePct', 'Cancellation fee', '%', 0, 50, function (v) { return v + '% of the unfinished work goes to the freelancer if you end the contract early, or if they close it because you stopped responding.'; }]
+    ];
+    var saved = { title: '', desc: '', email: '' };
+    function total() { return ms.reduce(function (s, m) { return s + (Number(m.amount) || 0); }, 0); }
+    function draw() {
+      var tot = total();
+      var preview = { milestones: ms.map(function (m, i) { return { id: 'p' + i, title: m.title || 'Milestone ' + (i + 1), amount: Number(m.amount) || 1, status: i === 0 ? 'funded' : 'unfunded' }; }) };
+      $('#content').innerHTML = '<div class="crumbs"><a href="#">Contracts</a> / New</div><h1>New contract</h1>' +
+        '<p class="muted" style="margin:8px 0 0;max-width:62ch">You fund one milestone at a time. Each payment is locked in escrow before work starts and released when you approve the work.</p>' +
+        '<div class="builder"><div>' +
+        '<div class="step-h"><span class="n">1</span><h2>Project and freelancer</h2></div><div class="panel">' +
+        '<div class="field"><label for="f-title">Project title</label><input id="f-title" placeholder="Portfolio website redesign"></div>' +
+        '<div class="field"><label for="f-desc">What you need <span class="help">(optional)</span></label><textarea id="f-desc" placeholder="Goals, links, anything the freelancer should know"></textarea></div>' +
+        '<div class="field" style="margin:0"><label for="f-email">Freelancer\'s email</label><input id="f-email" type="email" placeholder="freelancer@demo.in"><div class="lookup" id="f-lookup" aria-live="polite"></div></div></div>' +
+        '<div class="step-h"><span class="n">2</span><h2>Milestones</h2></div>' +
+        ms.map(function (m, i) {
+          return '<div class="mb" data-i="' + i + '"><div class="row between" style="margin-bottom:12px"><h3>Milestone ' + (i + 1) + '</h3>' +
+            (ms.length > 1 ? '<button class="btn quiet sm" data-del="' + i + '">Remove</button>' : '') + '</div>' +
+            '<div class="mb-grid"><div class="field wide"><label>Title</label><input data-k="title" value="' + esc(m.title) + '"></div>' +
+            '<div class="field"><label>Amount</label><div class="unit"><input data-k="amount" type="number" min="1" value="' + esc(m.amount) + '" inputmode="numeric"><span>₹</span></div></div>' +
+            '<div class="field"><label>Due in</label><div class="unit"><input data-k="dueDays" type="number" min="1" value="' + esc(m.dueDays) + '"><span>days</span></div></div>' +
+            '<div class="field"><label>Revisions</label><input data-k="revisionsAllowed" type="number" min="0" max="10" value="' + esc(m.revisionsAllowed) + '"></div></div>' +
+            '<div class="field" style="margin:14px 0 0"><label>Done when…</label><textarea data-k="checklist" placeholder="One item per line">' + esc(m.checklist) + '</textarea>' +
+            '<div class="help">One item per line. You\'ll judge the work against this list, and so will anyone settling a dispute.</div></div></div>';
+        }).join('') +
+        '<button class="btn" data-add>' + ic('plus') + 'Add milestone</button>' +
+        '<div class="step-h"><span class="n">3</span><h2>Protection terms</h2></div><div class="panel">' +
+        TERMS.map(function (t) {
+          return '<div class="term"><div><b>' + t[1] + '</b><div class="help">' + t[5](terms[t[0]], tot) + '</div></div><div class="unit"><input aria-label="' + t[1] + '" data-term="' + t[0] + '" type="number" min="' + t[3] + '" max="' + t[4] + '" value="' + terms[t[0]] + '"><span>' + t[2] + '</span></div></div>';
+        }).join('') + '</div></div>' +
+        '<div class="sticky"><div class="panel"><h3 style="margin-bottom:12px">Summary</h3>' + strip(preview, 'md') +
+        '<div style="margin-top:14px">' + ms.map(function (m, i) { return '<div class="sumline"><span>' + esc(m.title || 'Milestone ' + (i + 1)) + '</span><span class="num">' + rs(m.amount) + '</span></div>'; }).join('') +
+        '<div class="sumline total"><span>Total</span><span class="money" style="font-size:20px">' + rs(tot) + '</span></div>' +
+        '<div class="sumline"><span class="muted">You fund first</span><span class="num">' + rs(ms[0] ? ms[0].amount : 0) + '</span></div>' +
+        '<div class="sumline"><span class="muted">Freelancer deposit</span><span class="num">' + rs(Math.round(tot * terms.stakePct / 100)) + '</span></div></div>' +
+        '<p class="help" style="margin:10px 0 14px">Your wallet has ' + rs(S.me.user.wallet) + '. Nothing is charged until the freelancer accepts and you fund milestone 1.</p>' +
+        '<button class="btn primary block" data-create>Send invitation</button><div id="f-err" aria-live="assertive"></div></div></div></div>';
+      bind();
+    }
+    function capture() {
+      var t = $('#f-title'); if (!t) return;
+      saved.title = t.value; saved.desc = $('#f-desc').value; saved.email = $('#f-email').value;
+      $$('.mb').forEach(function (el) { var i = Number(el.getAttribute('data-i')); $$('[data-k]', el).forEach(function (inp) { ms[i][inp.getAttribute('data-k')] = inp.value; }); });
+      $$('[data-term]').forEach(function (inp) { terms[inp.getAttribute('data-term')] = Number(inp.value); });
+    }
+    function bind() {
+      $('#f-title').value = saved.title; $('#f-desc').value = saved.desc; $('#f-email').value = saved.email;
+      if (saved.email) lookup();
+      $$('[data-k], [data-term]').forEach(function (inp) {
+        inp.addEventListener('change', function () { var y = window.scrollY; capture(); draw(); window.scrollTo(0, y); });
+      });
+      $('#f-email').addEventListener('blur', lookup);
+      $('[data-add]').onclick = function () { capture(); ms.push({ title: '', amount: 10000, dueDays: 7, revisionsAllowed: 2, checklist: '' }); draw(); var last = $$('.mb'); last[last.length - 1].querySelector('input').focus(); };
+      $$('[data-del]').forEach(function (b) { b.onclick = function () { capture(); ms.splice(Number(b.getAttribute('data-del')), 1); draw(); }; });
+      $('[data-create]').onclick = function () {
+        capture();
+        var body = {
+          title: saved.title, description: saved.desc, freelancerEmail: saved.email, terms: terms,
+          milestones: ms.map(function (m) { return { title: m.title, amount: Number(m.amount), dueDays: Number(m.dueDays), revisionsAllowed: Number(m.revisionsAllowed), checklist: String(m.checklist).split('\n') }; })
+        };
+        Api.call('POST', '/api/contracts', body).then(function (r) { toast('Invitation sent'); go('#c-' + r.contract.id); })
+          .catch(function (e) { $('#f-err').innerHTML = '<div class="err">' + ic('alert') + '<span>' + esc(e.message) + '</span></div>'; });
+      };
+    }
+    function lookup() {
+      var em = $('#f-email').value.trim();
+      saved.email = em;
+      if (!em) { $('#f-lookup').innerHTML = ''; return; }
+      Api.call('GET', '/api/users/lookup?email=' + encodeURIComponent(em)).then(function (r) {
+        var u = r.user;
+        $('#f-lookup').innerHTML = !u ? '<span class="muted">Not on Holdfast yet. They\'ll see the invitation when they sign up with this email.</span>'
+          : u.role !== 'freelancer' ? '<span class="neg">That account isn\'t a freelancer account.</span>'
+            : '<div class="row" style="gap:10px"><span class="av sm freelancer">' + initials(u.name) + '</span><b>' + esc(u.name) + '</b>' + trust(u) + (u.reputation.depositWaived ? '<span class="chip vault">Deposit waived, trusted</span>' : '') + '</div>';
+      }).catch(function () {});
+    }
+    draw();
+  }
+
+  /* ---------------- contract page ---------------- */
+  function renderContract(id, asAdmin) {
+    skeleton();
+    Api.call('GET', asAdmin ? '/api/admin/contracts/' + id : '/api/contracts/' + id).then(function (r) { drawContract(r.contract); })
+      .catch(function (e) { $('#content').innerHTML = '<div class="crumbs"><a href="#">Contracts</a></div><div class="err">' + ic('alert') + '<span>' + esc(e.message) + '</span></div>'; });
+  }
+  function doAction(c, body, msg) {
+    S.flash = body.milestoneId || (body.action === 'fund' ? c.nextToFund : null);
+    return Api.call('POST', '/api/contracts/' + c.id + '/action', body).then(function (r) {
+      return loadMe().then(function () {
+        var y = window.scrollY;
+        shell('contract'); drawContract(r.contract); window.scrollTo(0, y);
+        return msg;
+      });
+    });
+  }
+  function defaultOpen(c) {
+    var o = {};
+    c.milestones.forEach(function (m) { if (['funded', 'revision', 'submitted', 'disputed'].indexOf(m.status) >= 0 || m.id === c.nextToFund) o[m.id] = true; });
+    if (!Object.keys(o).length && c.milestones.length) o[c.milestones[c.milestones.length - 1].id] = true;
+    return o;
+  }
+
+  function drawContract(c) {
+    var r = c.myRole;
+    if (!S.open[c.id]) S.open[c.id] = defaultOpen(c);
+    var steps = nextSteps(c), main = steps.filter(function (s) { return s.mine; })[0];
+    var others = steps.filter(function (s) { return s !== (main || steps[0]); });
+    var lead = main || steps[0];
+    var html = (r === 'admin' ? '<div class="crumbs"><a href="#admin">Admin</a> / ' + esc(c.title) + '</div><div class="banner-line vault" style="margin-bottom:12px">' + ic('shield') + '<span>You\'re viewing this contract as an admin. You can read everything but can\'t act on it.</span></div>'
+        : '<div class="crumbs"><a href="#">Contracts</a> / ' + esc(c.title) + '</div>') +
+      '<div class="row between"><h1>' + esc(c.title) + '</h1>' + cchip(c.status) + '</div>' +
+      (c.description ? '<p class="muted" style="margin:8px 0 0;max-width:70ch">' + esc(c.description) + '</p>' : '') +
+      '<div class="top-grid"><div class="panel"><div class="row between" style="margin-bottom:14px"><h3>Where the money is</h3><span class="money" style="font-size:20px">' + rs(c.total) + '</span></div>' +
+      strip(c, 'lg', { labels: true }) + moneyKey(c) + '</div>' +
+      '<div class="nextp ' + (main ? '' : 'calm-ink') + '"><div class="lbl">' + (main ? 'Your next step' : 'Status') + '</div><div class="msg">' + esc(lead.text) + '</div>' +
+      (main && main.cta ? '<button class="btn primary" data-lead>' + esc(main.cta) + '</button>' : '') +
+      (others.length ? '<div class="more">' + others.map(function (s) { return '<span>' + esc(s.text) + '</span>'; }).join('') + '</div>' : '') + '</div></div>' +
+      changeHtml(c) +
+      '<div class="cols"><div><div class="sec"><h2>Milestones</h2>' + (canChange(c) && !c.changeRequest ? '<button class="btn sm quiet" data-a="proposeChange">' + ic('edit') + 'Propose a change</button>' : '') + '</div><div class="ms-list">' + c.milestones.map(function (m) { return msHtml(c, m); }).join('') + '</div>' +
+      reviewsHtml(c) +
+      '<div class="sec"><h2>Records</h2><div class="row" style="gap:8px">' + (Api.mode === 'server' ? '<button class="btn sm" data-export="pdf">' + ic('download') + 'PDF record</button>' : '') + '<button class="btn sm quiet" data-export="json">' + ic('download') + 'JSON</button></div></div>' + recordsHtml(c) + '</div>' +
+      '<div class="side-stack" style="margin-top:68px">' + peopleHtml(c) + timersHtml(c) + termsHtml(c) + exitHtml(c) + safetyHtml(c) + '</div></div>';
+    $('#content').innerHTML = html;
+    bindContract(c, main);
+    if (S.flash) { var el = $('[data-seg="' + S.flash + '"]'); if (el) el.classList.add('flash'); S.flash = null; }
+    if (S.pending) {
+      var p = S.pending; S.pending = null;
+      if (p.act === 'open' && p.mid) openMs(c, p.mid);
+      else if (p.act && ACTIONS[p.act]) ACTIONS[p.act](c, p.mid ? find(c, p.mid) : null);
+    }
+  }
+  function find(c, id) { return c.milestones.filter(function (m) { return m.id === id; })[0]; }
+  function openMs(c, id) {
+    S.open[c.id][id] = true;
+    var el = $('#ms-' + id);
+    if (el && !el.classList.contains('open')) { drawContract(c); el = $('#ms-' + id); }
+    if (el) { el.scrollIntoView({ behavior: 'smooth', block: 'start' }); var h = $('.ms-head', el); if (h) h.focus({ preventScroll: true }); }
+  }
+
+  function canChange(c) { return (c.myRole === 'client' || c.myRole === 'freelancer') && c.status === 'active'; }
+  function latestAgreements(c) {
+    var by = {};
+    (c.agreements || []).forEach(function (g) { by[g.role] = g; });
+    return Object.keys(by).map(function (k) { return by[k]; });
+  }
+  function changeHtml(c) {
+    var x = c.changeRequest;
+    if (!x) return '';
+    var mine = x.mine, party = c.myRole === 'client' || c.myRole === 'freelancer';
+    return '<div class="changebox"><div class="lbl">' + ic('edit') + (mine ? 'You proposed a change' : esc(x.byName) + ' proposed a change') + '</div><div class="msg">' + esc(x.summary) + '</div>' +
+      (x.note ? '<p class="small muted" style="margin:4px 0 0">"' + esc(x.note) + '"</p>' : '') +
+      (party ? '<div class="row" style="margin-top:12px">' + (mine ? '<span class="small muted">Waiting for the other side to answer.</span><button class="btn sm quiet" data-change="withdraw">Withdraw</button>'
+        : '<button class="btn primary sm" data-change="accept">Accept the change</button><button class="btn sm" data-change="decline">Decline</button><span class="tiny muted">Accepting records your agreement to the new terms.</span>') + '</div>' : '') + '</div>';
+  }
+  function starsHtml(n) { var h = ''; for (var i = 1; i <= 5; i++) h += '<span class="st ' + (i <= n ? 'on' : '') + '">' + ic('star') + '</span>'; return '<span class="stars" role="img" aria-label="' + n + ' out of 5 stars">' + h + '</span>'; }
+  function reviewsHtml(c) {
+    var list = c.reviews || [];
+    if (!c.canReview && !list.length) return '';
+    var other = c.myRole === 'client' ? c.freelancer : c.client;
+    return '<div class="sec"><h2>Reviews</h2></div><div class="panel">' +
+      list.map(function (rv) { return '<div class="review">' + starsHtml(rv.stars) + '<div><b>' + esc(rv.byName) + '</b> <span class="muted small">about ' + esc(rv.forName) + ', ' + fmtDay(rv.at) + '</span>' + (rv.text ? '<p style="margin:4px 0 0">' + esc(rv.text) + '</p>' : '') + '</div></div>'; }).join('') +
+      (c.canReview && other ? '<form id="reviewform"' + (list.length ? ' style="margin-top:16px"' : '') + '><fieldset class="starpick"><legend class="small"><b>How was working with ' + esc(first(other.name)) + '?</b></legend>' +
+        [1, 2, 3, 4, 5].map(function (n) { return '<label title="' + n + ' star' + (n > 1 ? 's' : '') + '"><input type="radio" name="stars" value="' + n + '" class="sr"><span>' + ic('star') + '</span><span class="sr">' + n + ' stars</span></label>'; }).join('') + '</fieldset>' +
+        '<div class="field"><label for="rv-text">Your review <span class="help">(optional, shown on their profile)</span></label><textarea id="rv-text" name="text" maxlength="1000"></textarea></div><button class="btn primary">Post review</button></form>' : '') + '</div>';
+  }
+  function safetyHtml(c) {
+    if (c.myRole !== 'client' && c.myRole !== 'freelancer') return '';
+    var other = c.myRole === 'client' ? c.freelancer : c.client;
+    return '<div class="panel tight"><h3>Something wrong?</h3><p class="small muted">Report fraud, abuse or spam to the Holdfast team.' + (other ? ' Blocking stops new invitations and messages.' : '') + '</p><div class="row">' +
+      '<button class="btn sm" data-a="report">' + ic('flag') + 'Report</button>' + (other ? '<button class="btn sm quiet" data-a="block">' + (c.blocked ? 'Unblock ' : 'Block ') + esc(first(other.name)) + '</button>' : '') + '</div></div>';
+  }
+  function reportModal(target, label) {
+    var R = [['fraud', 'Fraud or scam'], ['non-delivery', 'Took money and didn\'t deliver'], ['non-payment', 'Won\'t pay for delivered work'], ['abuse', 'Abuse or harassment'], ['spam', 'Spam'], ['fake-account', 'Fake account'], ['other', 'Something else']];
+    modal({
+      title: 'Report ' + label, confirm: 'Send report', danger: true, sub: 'The Holdfast team reviews every report. The other person isn\'t told who reported them.',
+      body: '<div class="field"><label for="rp-reason">What happened?</label><select id="rp-reason" name="reason">' + R.map(function (x) { return '<option value="' + x[0] + '">' + x[1] + '</option>'; }).join('') + '</select></div>' +
+        '<div class="field"><label for="rp-d">Details</label><textarea id="rp-d" name="details" placeholder="Dates, amounts, what you expected and what happened"></textarea></div>',
+      onConfirm: function (f) { return Api.call('POST', '/api/reports', Object.assign({ reason: f.reason.value, details: f.details.value }, target)).then(function () { return 'Report sent. Thank you.'; }); }
+    });
+  }
+  function blockToggle(id, name, blocked) {
+    return new Promise(function (resolve) {
+      modal({
+        title: (blocked ? 'Unblock ' : 'Block ') + name + '?', confirm: blocked ? 'Unblock' : 'Block', danger: !blocked,
+        body: '<p>' + (blocked ? 'They\'ll be able to invite and message you again.' : 'They won\'t be able to invite you to new contracts or message you. Contracts already running continue as agreed, so money in escrow stays safe.') + '</p>',
+        onConfirm: function () { return Api.call('POST', '/api/users/' + id + '/' + (blocked ? 'unblock' : 'block')).then(function () { resolve(); return blocked ? 'Unblocked' : 'Blocked'; }); }
+      });
+    });
+  }
+  function peopleHtml(c) {
+    function p(u, role) {
+      return '<div class="person"><span class="av ' + u.role + '">' + initials(u.name) + '</span><div><div class="role">' + role + '</div>' +
+        (u.id && u.id !== S.me.user.id && !u.deleted ? '<a class="plink" href="#u-' + u.id + '"><b>' + esc(u.name) + '</b></a>' : '<b>' + esc(u.name) + '</b>') +
+        (u.reviewCount ? ' <span class="stars-sm" title="' + u.stars + ' out of 5 from ' + u.reviewCount + ' reviews">' + ic('star') + u.stars + ' <span class="muted">(' + u.reviewCount + ')</span></span>' : '') + '<div>' + trust(u) + '</div></div></div>';
+    }
+    return '<div class="panel tight">' + p(c.client, 'Client') +
+      (c.freelancer ? p(c.freelancer, 'Freelancer') : '<div class="person"><span class="av" style="background:var(--sunk);color:var(--muted)">?</span><div><div class="role">Freelancer</div><b>' + (c.status === 'invited' ? esc(c.invitedEmail) : 'Nobody yet') + '</b><div class="tiny muted">' + (c.status === 'invited' ? 'Invited, hasn\'t accepted' : 'Needs reassignment') + '</div></div></div>') + '</div>';
+  }
+  function timersHtml(c) {
+    var t = c.terms, out = [];
+    c.milestones.forEach(function (m) {
+      if (m.status === 'submitted') {
+        var tot = t.reviewDays * DAY, rem = m.autoReleaseAt - c.now;
+        out.push('<div class="timer">' + ring(rem / tot, rem < DAY ? 'warn' : '') + '<div><b>' + left(rem) + '</b><span>until "' + esc(m.title) + '" releases automatically</span></div></div>');
+      }
+    });
+    if (c.freelancerDeadline) {
+      var tot2 = t.inactivityDays * DAY, rem2 = c.freelancerDeadline - c.now;
+      out.push('<div class="timer">' + ring(rem2 / tot2, rem2 < tot2 / 2 ? 'bad' : '') + '<div><b>' + left(rem2) + '</b><span>for the freelancer to post a check-in</span></div></div>');
+    }
+    if (c.clientDeadline && !c.canEndGhosted) {
+      var tot3 = t.inactivityDays * DAY, rem3 = c.clientDeadline - c.now;
+      out.push('<div class="timer">' + ring(rem3 / tot3, rem3 < tot3 / 2 ? 'warn' : '') + '<div><b>' + left(rem3) + '</b><span>for the client to fund the next milestone</span></div></div>');
+    }
+    return out.length ? '<div class="panel tight"><h3>Clocks running</h3><div class="stack">' + out.join('') + '</div></div>' : '';
+  }
+  function termsHtml(c) {
+    var t = c.terms, s = c.stake;
+    var dep = s.status === 'held' ? rs(s.amount) + ' held' : s.status === 'returned' ? rs(s.amount) + ' returned' : s.status === 'forfeited' ? rs(s.amount) + ' paid to client' : s.waived ? 'Waived' : (c.status === 'invited' ? rs(s.amount) + ' on accept' : 'None');
+    return '<div class="panel tight"><h3>Agreed rules</h3><dl class="dl">' +
+      '<dt>Freelancer deposit</dt><dd>' + dep + '</dd><dt>Review window</dt><dd>' + t.reviewDays + ' days</dd>' +
+      '<dt>Inactivity limit</dt><dd>' + t.inactivityDays + ' days</dd><dt>Cancellation fee</dt><dd>' + t.cancelFeePct + '%</dd>' +
+      (c.owedByClient ? '<dt class="neg">Unpaid fee</dt><dd class="neg">' + rs(c.owedByClient) + '</dd>' : '') + '<dt>Terms version</dt><dd>' + (c.termsVersion || 1) + '</dd></dl>' +
+      ((c.agreements || []).length ? '<div class="agreed">' + latestAgreements(c).map(function (g) { return '<div>' + ic('check') + '<span><b>' + esc(g.name) + '</b> agreed to version ' + g.version + ', ' + fmtDate(g.at) + '</span></div>'; }).join('') +
+        '<div class="hash" title="SHA-256 fingerprint of the current terms">' + esc(c.termsHash) + '</div></div>' : '') +
+      '<div class="rule" style="margin-top:12px"><b>Fund before release.</b> A milestone is paid out only once the next one is funded, so work never continues unpaid.</div></div>';
+  }
+  function exitHtml(c) {
+    var r = c.myRole, b = [];
+    if (r === 'freelancer' && c.status === 'active') b.push('<button class="btn danger sm" data-a="withdraw">Withdraw from contract</button>');
+    if (r === 'client' && ['invited', 'active', 'needs_freelancer'].indexOf(c.status) >= 0) b.push('<button class="btn danger sm" data-a="cancel">Cancel contract</button>');
+    return b.length ? '<div class="panel tight"><h3>Leaving the contract</h3><p class="small muted">The agreed fees apply. You\'ll see exactly what moves before you confirm.</p><div class="row">' + b.join('') + '</div></div>' : '';
+  }
+
+  function msHtml(c, m) {
+    var r = c.myRole, now = c.now, s = seg(m), open = !!S.open[c.id][m.id];
+    var h = '<div class="ms ' + (open ? 'open' : '') + '" id="ms-' + m.id + '">' +
+      '<button class="ms-head" data-toggle="' + m.id + '" aria-expanded="' + open + '" aria-controls="msb-' + m.id + '"><span class="sw seg ' + s[0] + '">' + (s[2] ? ic(s[2]) : m.idx + 1) + '</span>' +
+      '<span><span class="t">' + esc(m.title) + '</span><br><span class="state">' + s[1] + (m.status === 'submitted' ? ', releases in ' + left(m.autoReleaseAt - now) : '') + '</span></span>' +
+      '<span class="money">' + rs(m.amount) + '</span><span class="chev">' + ic('chev') + '</span></button>';
+    if (!open) return h + '</div>';
+    var facts = [];
+    if (m.dueAt && ['funded', 'revision'].indexOf(m.status) >= 0) facts.push(ic('clock') + (now > m.dueAt ? '<span class="neg">Overdue since ' + fmtDay(m.dueAt) + '</span>' : 'Due ' + fmtDay(m.dueAt) + ', in ' + left(m.dueAt - now)));
+    else if (m.status === 'unfunded') facts.push(ic('clock') + m.dueDays + ' days to deliver once funded');
+    facts.push(ic('pulse') + m.revisionsUsed + ' of ' + m.revisionsAllowed + ' revisions used');
+    if (m.onTime === true) facts.push(ic('check') + 'Delivered on time');
+    if (m.onTime === false) facts.push('<span class="neg">' + ic('alert') + 'Delivered late</span>');
+    if (m.autoReleased) facts.push(ic('clock') + 'Released automatically: the client didn\'t respond');
+    h += '<div class="ms-body" id="msb-' + m.id + '"><div class="facts-row">' + facts.map(function (f) { return '<span>' + f + '</span>'; }).join('') + '</div>' +
+      '<div class="legendline">Done when</div><ul class="cl">' + m.checklist.map(function (it) {
+        var st = it.confirmed ? 'ok' : it.done ? 'done' : '';
+        return '<li><span class="tick ' + st + '" title="' + (it.confirmed ? 'Confirmed by payment' : it.done ? 'Marked done by freelancer' : 'Not done yet') + '">' + (st ? ic('check') : '') + '</span><span>' + esc(it.text) + '</span></li>';
+      }).join('') + '</ul>';
+    var events = [];
+    (m.submissions || []).forEach(function (sb, i) { events.push({ at: sb.at, html: subHtml(sb, i) }); });
+    (m.revisionNotes || []).forEach(function (n, i) { events.push({ at: n.at, html: '<div class="subm rev"><div class="when">Changes requested (' + (i + 1) + ' of ' + m.revisionsAllowed + '), ' + fmtDate(n.at) + '</div><div class="body">' + esc(n.note) + '</div></div>' }); });
+    events.sort(function (a, b) { return a.at - b.at; }).forEach(function (e) { h += e.html; });
+    if (m.dispute) h += disputeHtml(c, m);
+
+    var acts = [];
+    var live = c.status === 'active' || (c.status === 'needs_freelancer' && m.status === 'submitted');
+    if (live) {
+      if (r === 'client' && c.nextToFund === m.id && c.status === 'active') acts.push('<button class="btn vault" data-a="fund" data-m="' + m.id + '">' + ic('lock') + 'Fund ' + rs(m.amount) + '</button>');
+      if (r === 'client' && m.status === 'submitted') {
+        acts.push('<button class="btn primary" data-a="approve" data-m="' + m.id + '">' + ic('check') + 'Approve and release</button>');
+        acts.push('<button class="btn" data-a="revise" data-m="' + m.id + '"' + (m.revisionsUsed >= m.revisionsAllowed ? ' disabled title="All agreed revisions are used"' : '') + '>Ask for changes</button>');
+        acts.push('<button class="btn danger" data-a="dispute" data-m="' + m.id + '">Dispute</button>');
+      }
+      if (r === 'freelancer' && (m.status === 'funded' || m.status === 'revision')) {
+        acts.push('<button class="btn primary" data-a="submit" data-m="' + m.id + '">' + (m.status === 'revision' ? 'Resubmit work' : 'Submit work') + '</button>');
+        acts.push('<button class="btn" data-a="checkin" data-m="' + m.id + '">Post a check-in</button>');
+        if (m.status === 'revision') acts.push('<button class="btn danger" data-a="dispute" data-m="' + m.id + '">Dispute the changes</button>');
+      }
+    }
+    if (acts.length) h += '<div class="acts">' + acts.join('') + '</div>';
+    else if (r === 'freelancer' && m.status === 'unfunded' && c.nextToFund === m.id && c.status === 'active') h += '<div class="waiting">' + ic('lock') + 'Waiting for the client to fund this. Don\'t start until it\'s funded.</div>';
+    return h + '</div></div>';
+  }
+  function subHtml(sb, i) {
+    var files = '';
+    if (sb.previewFile) files += '<button class="file" data-file="' + sb.previewFile.id + '">' + ic('file') + 'Preview: ' + esc(sb.previewFile.name) + '</button>';
+    if (sb.fullFile) files += sb.fullFile.locked ? '<span class="file locked" title="Unlocks when this milestone is paid">' + ic('lock') + 'Full file: ' + esc(sb.fullFile.name || '') + ', unlocks on payment</span>'
+      : '<button class="file" data-file="' + sb.fullFile.id + '">' + ic('file') + 'Full file: ' + esc(sb.fullFile.name) + '</button>';
+    if (sb.link === 'locked') files += '<span class="file locked">' + ic('lock') + 'Delivery link, unlocks on payment</span>';
+    else if (sb.link) files += '<a class="file" target="_blank" rel="noopener noreferrer" href="' + esc(safeUrl(sb.link)) + '">' + ic('link') + 'Open link</a>';
+    return '<div class="subm"><div class="when">Submission ' + (i + 1) + ', ' + fmtDate(sb.at) + '</div><div class="body">' + esc(sb.note) + '</div>' + files + '</div>';
+  }
+
+  function disputeHtml(c, m) {
+    var d = m.dispute, r = c.myRole, party = r === 'client' || r === 'freelancer';
+    var stages = ['negotiation', 'review', 'jury', 'resolved'], si = stages.indexOf(d.stage);
+    var h = '<div class="dispute"><div class="row between"><h3>' + ic('scale') + ' Dispute</h3><span class="tiny muted">Opened by the ' + esc(d.openedByRole) + ', ' + fmtDate(d.openedAt) + '</span></div>' +
+      '<p style="margin:6px 0 0">"' + esc(d.reason) + '"</p>' +
+      '<div class="ladder">' + ['Negotiate', 'Evidence review', 'Jury', 'Settled'].map(function (n, i) { return '<div class="' + (i < si ? 'done' : i === si ? 'now' : '') + '">' + n + '</div>'; }).join('') + '</div>';
+    if (d.proposals.length) h += '<div class="small"><b>Offers so far</b>' + d.proposals.map(function (p) {
+      return '<div>The ' + esc(p.role) + ' offered ' + p.freelancerPct + '% (' + rs(Math.round(m.amount * p.freelancerPct / 100)) + ') to the freelancer' + (p.note ? ': ' + esc(p.note) : '') + ' <span class="muted">' + fmtDate(p.at) + '</span></div>';
+    }).join('') + '</div>';
+    if (d.stage === 'negotiation' && party) {
+      var last = d.proposals[d.proposals.length - 1];
+      h += '<div class="acts">' + (last && last.role !== r ? '<button class="btn primary" data-a="acceptOffer" data-m="' + m.id + '">Accept their ' + last.freelancerPct + '% offer</button>' : '') +
+        '<button class="btn" data-a="propose" data-m="' + m.id + '">Make an offer</button><button class="btn quiet" data-a="escalate" data-m="' + m.id + '">Ask for an evidence review</button></div>' +
+        '<p class="tiny muted" style="margin:10px 0 0">Without agreement, this moves to the evidence review automatically after 5 days.</p>';
+    }
+    if (d.review) {
+      h += '<div style="margin-top:16px"><b class="small">Evidence review</b><div class="tiny muted" style="margin-bottom:6px">Points-based scoring of the record. Every point is shown.</div>' +
+        d.review.findings.map(function (f) { return '<div class="finding"><span class="d ' + (f.delta > 0 ? 'pos' : f.delta < 0 ? 'neg' : '') + '">' + (f.delta > 0 ? '+' + f.delta : f.delta < 0 ? f.delta : '') + '</span><span>' + esc(f.text) + '</span></div>'; }).join('') +
+        splitBar(m.amount, d.review.recommendedPct, 'Recommended') + '</div>' +
+        (d.review.ai ? '<div class="aisum"><div class="row between"><b class="small">AI summary of the evidence</b><span class="tiny muted">Advisory only. It doesn\'t decide anything.</span></div><div class="small" style="white-space:pre-wrap;margin-top:6px">' + esc(d.review.ai.text) + '</div></div>' : '');
+      if (d.stage === 'review' && party) {
+        var acc = d.review.acceptedBy || {};
+        h += '<div class="acts">' + (!acc[r] ? '<button class="btn primary" data-a="acceptReview" data-m="' + m.id + '">Accept the ' + d.review.recommendedPct + '% split</button>' : '<span class="chip vault">' + ic('check') + 'You accepted</span>') +
+          '<button class="btn quiet" data-a="escalate" data-m="' + m.id + '">Reject it and send to the jury</button></div>' +
+          '<p class="tiny muted" style="margin:10px 0 0">' + (acc.client || acc.freelancer ? 'The ' + (acc.client ? 'client' : 'freelancer') + ' has accepted. ' : '') + 'It settles when both of you accept.</p>';
+      }
+    }
+    if (d.stage === 'jury') {
+      h += '<p class="small" style="margin-top:14px"><b>With the jury.</b> ' + d.votes.length + ' of ' + d.jurySize + ' votes are in. The middle vote decides.</p>';
+      if (r === 'juror' && !d.iVoted) h += '<div class="acts"><button class="btn primary" data-a="vote" data-m="' + m.id + '">Review and vote</button><button class="btn quiet" data-a="recuse" data-m="' + m.id + '">I have a conflict of interest</button></div>';
+      if (r === 'juror' && d.iVoted) h += '<p class="small pos">' + ic('check') + ' Your vote is recorded.</p>';
+    }
+    if (d.votes.length && d.stage === 'resolved') h += '<div class="small" style="margin-top:12px"><b>Jury votes</b>' + d.votes.map(function (v) { return '<div>' + esc(v.byName) + ': ' + v.freelancerPct + '%. ' + esc(v.note) + '</div>'; }).join('') + '</div>';
+    if (d.outcome) h += '<div style="margin-top:16px"><b class="small">Final split, ' + esc(d.outcome.how) + '</b>' + splitBar(m.amount, d.outcome.freelancerPct, 'Final') +
+      '<p class="tiny muted" style="margin:6px 0 0">' + (m.fullUnlocked ? 'The freelancer received at least half, so the full files are unlocked for the client.' : 'The client got most of the money back, so the full files stay with the freelancer.') + '</p></div>';
+    return h + '</div>';
+  }
+  function splitBar(amount, pct, label) {
+    var f = Math.round(amount * pct / 100), cl = amount - f;
+    return '<div class="split" role="img" aria-label="' + label + ': ' + pct + '% to freelancer">' + (pct > 0 ? '<div class="f" style="flex:' + pct + '">' + (pct >= 15 ? pct + '%' : '') + '</div>' : '') + (pct < 100 ? '<div class="c" style="flex:' + (100 - pct) + '">' + (100 - pct >= 15 ? (100 - pct) + '%' : '') + '</div>' : '') + '</div>' +
+      '<div class="split-key"><span>Freelancer gets ' + rs(f) + '</span><span>Client gets back ' + rs(cl) + '</span></div>';
+  }
+
+  function recordsHtml(c) {
+    var tab = S.tab[c.id] || 'handover', r = c.myRole, me = S.me.user.id;
+    var tabs = [['handover', 'Handover pack', c.checkins.length], ['messages', 'Messages', c.messages.length], ['changes', 'Agreements', (c.agreements || []).length + (c.changes || []).length], ['log', 'Activity log', c.log.length]];
+    var body = '';
+    if (tab === 'handover') {
+      body = '<p class="small muted">Every check-in is kept here. If the freelancer changes, the next one gets all of it, so the client never starts over.</p>' +
+        c.abandonments.map(function (a) { return '<div class="banner-line danger">' + ic('alert') + '<span>' + esc(a.name) + (a.reason === 'inactive' ? ' was removed for inactivity' : ' withdrew') + ' on ' + fmtDay(a.at) + '.' + (a.refunded ? ' ' + rs(a.refunded) + ' was refunded to the client.' : '') + (a.forfeited ? ' Their deposit went to the client.' : '') + '</span></div>'; }).join('') +
+        (c.checkins.length ? '<div class="feed">' + c.checkins.slice().reverse().map(function (k) {
+          return '<div class="e"><span class="av sm freelancer">' + initials(k.byName) + '</span><div style="flex:1;min-width:0"><div class="small"><b>' + esc(k.byName) + '</b> <span class="muted">' + fmtDate(k.at) + (k.milestoneTitle ? ', on ' + esc(k.milestoneTitle) : '') + '</span></div><div style="white-space:pre-wrap">' + esc(k.note) + '</div>' +
+            (k.file ? '<button class="file" data-file="' + k.file.id + '">' + ic('file') + esc(k.file.name) + '</button>' : '') + (k.link ? '<a class="file" target="_blank" rel="noopener noreferrer" href="' + esc(safeUrl(k.link)) + '">' + ic('link') + 'Open link</a>' : '') + '</div></div>';
+        }).join('') + '</div>' : '<p class="muted">No check-ins yet.' + (r === 'freelancer' && c.status === 'active' ? ' Post one to keep the client informed and your inactivity clock reset.' : '') + '</p>') +
+        (r === 'freelancer' && c.status === 'active' ? '<button class="btn sm" data-a="checkin" style="margin-top:12px">Post a check-in</button>' : '');
+    } else if (tab === 'messages') {
+      var otherRole = r === 'client' ? 'freelancer' : 'client', seenAt = (c.readAt || {})[otherRole] || 0;
+      var lastMine = c.messages.filter(function (x) { return x.by === me; }).slice(-1)[0];
+      body = '<div class="msgs">' + (c.messages.length ? c.messages.map(function (x) {
+        return '<div class="bubble ' + (x.by === me ? 'mine' : '') + '"><div class="who">' + esc(x.byName) + ', ' + fmtDate(x.at) + '</div>' + esc(x.text) +
+          (x.file ? '<div><button class="file" data-file="' + x.file.id + '">' + ic('clip') + esc(x.file.name) + '</button></div>' : '') +
+          (x === lastMine && (r === 'client' || r === 'freelancer') ? '<div class="seen">' + (seenAt >= x.at ? 'Seen' : 'Sent') + '</div>' : '') + '</div>';
+      }).join('') : '<p class="muted">No messages yet. Agree changes here: messages count as evidence if there\'s ever a dispute.</p>') + '</div>' +
+        ((r === 'client' || r === 'freelancer') && !c.blocked ? '<form class="row" id="msgform" style="margin-top:12px;flex-wrap:nowrap"><label class="sr" for="msgtext">Message</label><input id="msgtext" name="text" placeholder="Write a message" autocomplete="off">' +
+          '<label class="btn quiet attach" title="Attach a file" aria-label="Attach a file">' + ic('clip') + '<input type="file" name="file" class="sr" id="msgfile"></label><button class="btn primary" aria-label="Send">' + ic('send') + '</button></form><div class="tiny muted" id="msgfilename" aria-live="polite"></div>' : '') +
+        (c.blocked ? '<p class="small muted" style="margin-top:12px">You blocked this person, so you can\'t message them. Unblock them in Settings to message again.</p>' : '');
+    } else if (tab === 'changes') {
+      body = '<p class="small muted">Every agreement to the terms is recorded with the time and a fingerprint of the exact terms. Changes to unfunded milestones need both sides to agree.</p>' +
+        '<div class="log">' + (c.agreements || []).slice().reverse().map(function (g) { return '<div class="e"><span class="seq">v' + g.version + '</span><div><div><b>' + esc(g.name) + '</b> (' + esc(g.role) + ') agreed to the terms</div><div class="tiny muted">' + fmtDate(g.at) + '</div><div class="hash">' + esc(g.hash) + '</div></div></div>'; }).join('') +
+        (c.changes || []).slice().reverse().map(function (x) { return '<div class="e"><span class="seq">' + (x.outcome === 'accepted' ? ic('check') : ic('x')) + '</span><div><div>' + esc(x.summary) + '</div><div class="tiny muted">Proposed by ' + esc(x.byName) + ', ' + x.outcome + ', ' + fmtDate(x.at) + '</div></div></div>'; }).join('') + '</div>' +
+        (!(c.agreements || []).length && !(c.changes || []).length ? '<p class="muted">Nothing yet.</p>' : '');
+    } else {
+      body = '<div class="row between" style="align-items:flex-start"><p class="small muted" style="margin:0;max-width:56ch">Each entry is locked to the one before it with a SHA-256 hash. Changing any past entry breaks every hash after it, so nobody can quietly rewrite what happened.</p><button class="btn sm" data-verify>' + ic('shield') + 'Verify the log</button></div><div id="verify-out" aria-live="polite"></div>' +
+        '<div class="log">' + c.log.slice().reverse().map(function (e) {
+          return '<div class="e"><span class="seq">' + e.seq + '</span><div><div>' + esc(e.detail) + '</div><div class="tiny muted">' + esc(e.actorName) + ', ' + fmtDate(e.at) + '</div><div class="hash">' + e.hash + '</div></div></div>';
+        }).join('') + '</div>';
+    }
+    return '<div class="panel"><div class="tabs" role="tablist">' + tabs.map(function (x) { return '<button role="tab" aria-selected="' + (x[0] === tab) + '" data-tab="' + x[0] + '" class="' + (x[0] === tab ? 'on' : '') + '">' + x[1] + ' <span class="muted">' + x[2] + '</span></button>'; }).join('') + '</div>' + body + '</div>';
+  }
+
+  function bindContract(c, main) {
+    $$('[data-toggle]').forEach(function (b) {
+      b.onclick = function () { var id = b.getAttribute('data-toggle'); S.open[c.id][id] = !S.open[c.id][id]; var y = window.scrollY; drawContract(c); window.scrollTo(0, y); var nb = $('[data-toggle="' + id + '"]'); if (nb) nb.focus({ preventScroll: true }); };
+    });
+    $$('[data-seg]').forEach(function (s) {
+      var f = function () { openMs(c, s.getAttribute('data-seg')); };
+      s.onclick = f;
+      s.onkeydown = function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); f(); } };
+    });
+    $$('[data-tab]').forEach(function (b) { b.onclick = function () { S.tab[c.id] = b.getAttribute('data-tab'); var y = window.scrollY; drawContract(c); window.scrollTo(0, y); }; });
+    $$('[data-file]').forEach(function (b) { b.onclick = function () { openFile(b.getAttribute('data-file')); }; });
+    var lead = $('[data-lead]');
+    if (lead && main) lead.onclick = function () {
+      if (main.act === 'open') return openMs(c, main.mid);
+      (ACTIONS[main.act] || function () {})(c, main.mid ? find(c, main.mid) : null);
+    };
+    var mf = $('#msgform');
+    if (mf) {
+      mf.file.onchange = function () { $('#msgfilename').textContent = mf.file.files[0] ? 'Attached: ' + mf.file.files[0].name : ''; };
+      mf.onsubmit = function (e) {
+        e.preventDefault();
+        if (!mf.text.value.trim() && !(mf.file.files && mf.file.files[0])) return;
+        var btn = $('button.primary', mf); btn.disabled = true;
+        uploadInput(mf.file).then(function (fid) { return doAction(c, { action: 'message', text: mf.text.value, fileId: fid }); })
+          .then(function () { var i = $('#msgtext'); if (i) i.focus(); var box = $('.msgs'); if (box) box.scrollTop = box.scrollHeight; })
+          .catch(function (er) { btn.disabled = false; toast(er.message, true); });
+      };
+    }
+    // tell the other side you've seen their latest message
+    if ((S.tab[c.id] === 'messages') && (c.myRole === 'client' || c.myRole === 'freelancer')) {
+      var lastOther = c.messages.filter(function (x) { return x.by !== S.me.user.id; }).slice(-1)[0];
+      if (lastOther && ((c.readAt || {})[c.myRole] || 0) < lastOther.at) Api.call('POST', '/api/contracts/' + c.id + '/action', { action: 'markRead' }).catch(function () {});
+      var box = $('.msgs'); if (box) box.scrollTop = box.scrollHeight;
+    }
+    $$('[data-export]').forEach(function (b) {
+      b.onclick = function () {
+        var kind = b.getAttribute('data-export');
+        Api.download('/api/contracts/' + c.id + '/export.' + kind, 'holdfast-contract.json', function () { return Api.call('GET', '/api/contracts/' + c.id + '/export'); }).catch(function (e) { toast(e.message, true); });
+      };
+    });
+    $$('[data-change]').forEach(function (b) {
+      b.onclick = function () {
+        var k = b.getAttribute('data-change');
+        var body = k === 'withdraw' ? { action: 'withdrawChange' } : { action: 'respondChange', accept: k === 'accept' };
+        doAction(c, body, k === 'accept' ? 'Change accepted. The terms are updated.' : k === 'decline' ? 'Change declined' : 'Change withdrawn').then(function (m) { if (m) toast(m); }).catch(function (e) { toast(e.message, true); });
+      };
+    });
+    var rf = $('#reviewform');
+    if (rf) rf.onsubmit = function (e) {
+      e.preventDefault();
+      var st = $('input[name=stars]:checked', rf);
+      if (!st) return toast('Choose 1 to 5 stars', true);
+      doAction(c, { action: 'review', stars: Number(st.value), text: rf.text.value }, 'Thanks. Your review is posted.').then(function (m) { if (m) toast(m); }).catch(function (er) { toast(er.message, true); });
+    };
+    var vb = $('[data-verify]');
+    if (vb) vb.onclick = function () {
+      Api.call('GET', '/api/contracts/' + c.id + '/verify').then(function (v) {
+        $('#verify-out').innerHTML = v.ok ? '<div class="banner-line paid" style="margin-top:12px">' + ic('check') + '<span>The log is intact. All ' + v.entries + ' entries check out against their hashes.</span></div>'
+          : '<div class="banner-line danger" style="margin-top:12px">' + ic('alert') + '<span>The log was altered at entry ' + v.brokenAt + '.</span></div>';
+      }).catch(function (e) { toast(e.message, true); });
+    };
+    $$('[data-a]').forEach(function (b) {
+      b.onclick = function () {
+        var a = b.getAttribute('data-a'), mid = b.getAttribute('data-m');
+        var m = mid ? find(c, mid) : null;
+        (ACTIONS[a] || function () { doAction(c, { action: a, milestoneId: mid }).catch(function (e) { toast(e.message, true); }); })(c, m);
+      };
+    });
+  }
+
+  /* ---------------- actions: each confirm says exactly what moves where ---------------- */
+  var ACTIONS = {
+    accept: function (c) {
+      modal({
+        title: 'Accept "' + c.title + '"?', confirm: c.stake.amount ? 'Accept and place deposit' : 'Accept contract',
+        sub: 'You\'ll work one milestone at a time, and only after the client has funded it.',
+        body: (c.stake.amount ? moves([['Deposit from your wallet into escrow', rs(c.stake.amount)], ['Your wallet after', rs(S.me.user.wallet - c.stake.amount)]]) +
+          '<p class="small">You get the deposit back when the contract ends normally. It goes to the client only if you go silent for ' + c.terms.inactivityDays + ' days on funded work, or withdraw mid-milestone.</p>' : '<p>No deposit is needed.</p>') +
+          '<dl class="dl" style="margin:12px 0"><dt>Milestones</dt><dd>' + c.milestones.length + ', ' + rs(c.total) + ' in total</dd><dt>Review window</dt><dd>' + c.terms.reviewDays + ' days</dd><dt>Inactivity limit</dt><dd>' + c.terms.inactivityDays + ' days</dd><dt>Cancellation fee</dt><dd>' + c.terms.cancelFeePct + '%</dd></dl>' +
+          '<label class="check"><input type="checkbox" name="agree"><span>I\'ve read the milestones and these rules, and I agree to them.</span></label>' +
+          '<p class="tiny muted" style="margin:6px 0 0">Your agreement is recorded with the time and the terms fingerprint ' + esc(String(c.termsHash || '').slice(0, 16)) + '…</p>',
+        onConfirm: function (f) {
+          if (!f.agree.checked) return Promise.reject(new Error('Tick the box to confirm you agree to the terms.'));
+          return doAction(c, { action: 'accept', agree: true }, 'Contract accepted');
+        }
+      });
+    },
+    fund: function (c, m) {
+      m = m || find(c, c.nextToFund);
+      modal({
+        title: 'Fund "' + m.title + '"', confirm: 'Fund ' + rs(m.amount),
+        body: moves([['From your wallet into escrow', rs(m.amount)], ['Your wallet after', rs(S.me.user.wallet - m.amount)]]) +
+          '<p class="small">The freelancer can see the money is there but can\'t touch it. It\'s released when you approve the work, or automatically ' + c.terms.reviewDays + ' days after they submit if you don\'t respond.</p>',
+        onConfirm: function () { return doAction(c, { action: 'fund', milestoneId: m.id }, 'Funded ' + rs(m.amount)); }
+      });
+    },
+    submit: function (c, m) {
+      modal({
+        title: (m.status === 'revision' ? 'Resubmit ' : 'Submit ') + '"' + m.title + '"', confirm: m.status === 'revision' ? 'Resubmit work' : 'Submit work',
+        sub: 'The client then has ' + c.terms.reviewDays + ' days to respond. If they don\'t, you\'re paid automatically.',
+        body: '<label>Confirm each "done when" item</label>' + m.checklist.map(function (it, i) { return '<label class="check"><input type="checkbox" name="ck" value="' + i + '">' + esc(it.text) + '</label>'; }).join('') +
+          (m.revisionNotes.length ? '<div class="banner-line vault" style="margin-top:10px">' + ic('pulse') + '<span>Changes requested: "' + esc(m.revisionNotes[m.revisionNotes.length - 1].note) + '"</span></div>' : '') +
+          '<div class="field" style="margin-top:14px"><label for="s-note">What are you delivering?</label><textarea id="s-note" name="note" placeholder="What\'s included and how to review it"></textarea></div>' +
+          '<div class="field"><label for="s-prev">Preview <span class="help">(the client sees this now: screenshots, a watermarked draft)</span></label><input id="s-prev" type="file" name="preview"></div>' +
+          '<div class="field"><label for="s-full">Full files <span class="help">(locked until you\'re paid)</span></label><input id="s-full" type="file" name="full"></div>' +
+          '<div class="field"><label for="s-link">Link <span class="help">(optional, also locked until you\'re paid)</span></label><input id="s-link" name="link" placeholder="https://"></div>' +
+          '<p class="tiny muted">Files up to ' + Api.flags.maxFileMb + ' MB' + (Api.mode === 'local' ? ' in this browser demo' : ': images, PDFs, ZIP, Office files, text or MP4') + '.</p>',
+        onConfirm: function (f) {
+          var checked = $$('input[name=ck]:checked', f).map(function (x) { return Number(x.value); }), ids = {};
+          return uploadInput(f.preview).then(function (id) { ids.p = id; return uploadInput(f.full); }).then(function (id) {
+            return doAction(c, { action: 'submit', milestoneId: m.id, checked: checked, note: f.note.value, link: f.link.value, previewFileId: ids.p, fullFileId: id }, 'Work submitted. The review clock has started.');
+          });
+        }
+      });
+    },
+    checkin: function (c, m) {
+      m = m || c.milestones.filter(function (x) { return x.status === 'funded' || x.status === 'revision'; })[0];
+      modal({
+        title: 'Post a check-in', confirm: 'Post check-in', sub: 'Check-ins reset your inactivity clock, keep the client informed, and go into the handover pack.',
+        body: '<div class="field"><label for="k-note">What did you get done?</label><textarea id="k-note" name="note" placeholder="Finished the homepage layout. Starting the mobile view tomorrow."></textarea></div>' +
+          '<div class="field"><label for="k-file">Work in progress <span class="help">(optional)</span></label><input id="k-file" type="file" name="file"></div>' +
+          '<div class="field"><label for="k-link">Link <span class="help">(optional)</span></label><input id="k-link" name="link" placeholder="https://"></div>',
+        onConfirm: function (f) { return uploadInput(f.file).then(function (id) { return doAction(c, { action: 'checkin', milestoneId: m && m.id, note: f.note.value, link: f.link.value, fileId: id }, 'Check-in posted'); }); }
+      });
+    },
+    approve: function (c, m) {
+      var next = c.milestones[m.idx + 1];
+      var needs = next && next.status === 'unfunded' && c.status === 'active';
+      if (!needs) return modal({
+        title: 'Approve "' + m.title + '"?', confirm: 'Approve and release ' + rs(m.amount),
+        body: moves([['From escrow to ' + (c.freelancer ? first(c.freelancer.name) : 'the freelancer'), rs(m.amount)]]) + '<p class="small">The full files unlock for you right away.</p>',
+        onConfirm: function () { return doAction(c, { action: 'approve', milestoneId: m.id }, 'Approved and released ' + rs(m.amount)); }
+      });
+      var rest = c.milestones.filter(function (x) { return x.status === 'unfunded'; }).reduce(function (s, x) { return s + x.amount; }, 0);
+      var fee = Math.round(rest * c.terms.cancelFeePct / 100);
+      modal({
+        title: 'Approve "' + m.title + '"?', confirm: 'Confirm',
+        sub: 'A payment is released only once the next milestone is funded. That way the freelancer never keeps working unpaid.',
+        body: '<label class="choice"><input type="radio" name="opt" value="next" checked><div><b>Fund "' + esc(next.title) + '" and release this payment</b><div class="small muted">' + rs(next.amount) + ' from your wallet into escrow, and ' + rs(m.amount) + ' to the freelancer. Your wallet has ' + rs(S.me.user.wallet) + '.</div></div></label>' +
+          '<label class="choice"><input type="radio" name="opt" value="end"><div><b>Release this payment and end the contract</b><div class="small muted">The remaining milestones are cancelled. The agreed fee is ' + rs(fee) + ' (' + c.terms.cancelFeePct + '% of ' + rs(rest) + ').</div></div></label>',
+        onConfirm: function (f) {
+          var v = $('input[name=opt]:checked', f).value;
+          return doAction(c, { action: 'approve', milestoneId: m.id, fundNext: v === 'next', endAfter: v === 'end' }, 'Approved and released ' + rs(m.amount));
+        }
+      });
+    },
+    revise: function (c, m) {
+      modal({
+        title: 'Ask for changes', confirm: 'Send request', sub: 'This is revision ' + (m.revisionsUsed + 1) + ' of ' + m.revisionsAllowed + '. The automatic release pauses until they resubmit.',
+        body: '<div class="field"><label for="r-note">What needs to change?</label><textarea id="r-note" name="note" placeholder="Refer to the checklist items that aren\'t met yet"></textarea></div>',
+        onConfirm: function (f) { return doAction(c, { action: 'revise', milestoneId: m.id, note: f.note.value }, 'Request sent'); }
+      });
+    },
+    dispute: function (c, m) {
+      modal({
+        title: 'Open a dispute on "' + m.title + '"', confirm: 'Open dispute', danger: true,
+        sub: 'The ' + rs(m.amount) + ' stays frozen in escrow. You negotiate first, then can ask for an evidence review, then a jury. The money can be split.',
+        body: '<div class="field"><label for="d-reason">What\'s the problem?</label><textarea id="d-reason" name="reason" placeholder="Be specific. Refer to the checklist and your messages."></textarea></div>',
+        onConfirm: function (f) { return doAction(c, { action: 'dispute', milestoneId: m.id, reason: f.reason.value }, 'Dispute opened'); }
+      });
+    },
+    propose: function (c, m) { splitModal(c, m, 'Make an offer', 'Send offer', 'propose', '', 'Offer sent'); },
+    vote: function (c, m) {
+      splitModal(c, m, 'Your jury vote', 'Submit vote', 'vote',
+        '<p class="small">Check the checklist, the ' + (m.submissions || []).length + ' submission(s), any change requests, the evidence review, and the messages and log. Then decide how much of ' + rs(m.amount) + ' the freelancer fairly earned.</p>', 'Vote recorded');
+    },
+    escalate: function (c, m) {
+      var neg = m.dispute.stage === 'negotiation';
+      modal({
+        title: neg ? 'Ask for an evidence review?' : 'Send this to the jury?', confirm: neg ? 'Run the review' : 'Send to the jury',
+        body: '<p>' + (neg ? 'The system scores the record (on-time delivery, checklist, check-ins, revisions, files, and both sides\' offers) and recommends a split. If you both accept, it\'s settled.'
+          : 'Independent arbitrators review all the evidence and each votes on a split. The middle vote is final and paid out from escrow.') + '</p>',
+        onConfirm: function () { return doAction(c, { action: 'escalate', milestoneId: m.id }, neg ? 'Evidence review ready' : 'Sent to the jury'); }
+      });
+    },
+    withdraw: function (c) {
+      var working = c.milestones.some(function (m) { return m.status === 'funded' || m.status === 'revision'; });
+      modal({
+        title: 'Withdraw from this contract?', confirm: 'Withdraw', danger: true,
+        body: (working ? moves([['Escrow back to the client', rs(c.milestones.filter(function (m) { return m.status === 'funded' || m.status === 'revision'; }).reduce(function (s, m) { return s + m.amount; }, 0))], ['Your deposit, to the client', rs(c.stake.amount)]])
+          : moves([['Your deposit, back to you', rs(c.stake.amount)]])) +
+          '<p class="small">Your check-ins stay in the handover pack for whoever takes over. This counts as an abandonment on your trust score.</p>',
+        onConfirm: function () { return doAction(c, { action: 'withdraw' }, 'You withdrew'); }
+      });
+    },
+    cancel: function (c) {
+      var working = c.milestones.filter(function (m) { return m.status === 'funded' || m.status === 'revision'; });
+      var held = working.reduce(function (s, m) { return s + m.amount; }, 0);
+      var fee = c.freelancerId ? working.reduce(function (s, m) { return s + Math.round(m.amount * c.terms.cancelFeePct / 100); }, 0) : 0;
+      modal({
+        title: 'Cancel this contract?', confirm: 'Cancel contract', danger: true,
+        body: (working.length ? moves([['Cancellation fee to the freelancer', rs(fee)], ['Escrow back to you', rs(held - fee)]]) : '<p>Nothing is in progress, so this costs you nothing.</p>') + '<p class="small">The freelancer\'s deposit goes back to them.</p>',
+        onConfirm: function () { return doAction(c, { action: 'cancel' }, 'Contract cancelled'); }
+      });
+    },
+    endGhosted: function (c) {
+      var rest = c.milestones.filter(function (x) { return x.status === 'unfunded'; }).reduce(function (s, x) { return s + x.amount; }, 0);
+      modal({
+        title: 'Close the contract?', confirm: 'Close the contract', danger: true,
+        sub: 'The client hasn\'t funded the next milestone or responded in ' + c.terms.inactivityDays + ' days.',
+        body: moves([['Cancellation fee from the client', rs(Math.round(rest * c.terms.cancelFeePct / 100))], ['Your deposit, back to you', rs(c.stake.amount)]]) + '<p class="small">Anything the client can\'t pay is shown on their trust score.</p>',
+        onConfirm: function () { return doAction(c, { action: 'endGhosted' }, 'Contract closed'); }
+      });
+    },
+    reassign: function (c) {
+      modal({
+        title: 'Reassign the remaining work', confirm: 'Send invitation', sub: 'The new freelancer gets the full handover pack: every check-in, file and message so far.',
+        body: '<div class="field"><label for="ra-email">New freelancer\'s email</label><input id="ra-email" name="email" type="email" placeholder="freelancer2@demo.in"><div class="lookup" id="ra-lookup" aria-live="polite"></div></div>',
+        onOpen: function (f) {
+          f.email.addEventListener('blur', function () {
+            var em = f.email.value.trim(); if (!em) return;
+            Api.call('GET', '/api/users/lookup?email=' + encodeURIComponent(em)).then(function (r) { $('#ra-lookup').innerHTML = r.user ? '<b>' + esc(r.user.name) + '</b> ' + trust(r.user) : '<span class="muted">Not on Holdfast yet.</span>'; }).catch(function () {});
+          });
+        },
+        onConfirm: function (f) { return doAction(c, { action: 'reassign', email: f.email.value }, 'Invitation sent'); }
+      });
+    },
+    recuse: function (c, m) {
+      modal({
+        title: 'Step aside from this case?', confirm: 'Step aside',
+        body: '<p>Step aside if you know either side, have worked with them, or can\'t judge fairly for any reason. Another arbitrator takes your place.</p><div class="field"><label for="rc-why">Reason <span class="help">(only the admins see it)</span></label><input id="rc-why" name="reason"></div>',
+        onConfirm: function (f) { return doAction(c, { action: 'recuse', milestoneId: m.id, reason: f.reason.value }, 'You stepped aside. Another arbitrator will take the case.').then(function (x) { go('#'); return x; }); }
+      });
+    },
+    proposeChange: function (c) {
+      var open = c.milestones.filter(function (m) { return m.status === 'unfunded'; });
+      var working = c.milestones.filter(function (m) { return m.status === 'funded' || m.status === 'revision'; });
+      var opt = function (list) { return list.map(function (m) { return '<option value="' + m.id + '">' + esc(m.title) + ' (' + rs(m.amount) + ')</option>'; }).join(''); };
+      modal({
+        title: 'Propose a change', confirm: 'Send proposal',
+        sub: 'The other side has to accept before anything changes. Money already in escrow stays as agreed.',
+        body: '<div class="field"><label for="pc-type">What do you want to change?</label><select id="pc-type" name="type">' +
+          '<option value="add">Add a milestone</option>' + (open.length ? '<option value="edit">Change a milestone that isn\'t funded yet</option><option value="remove">Remove a milestone that isn\'t funded yet</option>' : '') +
+          (working.length ? '<option value="extend">Give more time on a milestone in progress</option>' : '') + '</select></div>' +
+          '<div data-pc="edit remove"><div class="field"><label for="pc-ms">Milestone</label><select id="pc-ms" name="ms">' + opt(open) + '</select></div></div>' +
+          '<div data-pc="extend"><div class="field"><label for="pc-ws">Milestone</label><select id="pc-ws" name="ws">' + opt(working) + '</select></div><div class="field"><label for="pc-days">Extra days</label><input id="pc-days" name="days" type="number" min="1" max="60" value="5"></div></div>' +
+          '<div data-pc="add edit"><div class="field"><label for="pc-title">Title</label><input id="pc-title" name="title"></div>' +
+          '<div class="mb-grid"><div class="field"><label for="pc-amt">Amount</label><div class="unit"><input id="pc-amt" name="amount" type="number" min="1"><span>₹</span></div></div><div class="field"><label for="pc-due">Due in</label><div class="unit"><input id="pc-due" name="due" type="number" min="1" value="7"><span>days</span></div></div><div class="field"><label for="pc-rev">Revisions</label><input id="pc-rev" name="rev" type="number" min="0" max="10" value="2"></div></div>' +
+          '<div class="field"><label for="pc-cl">Done when…</label><textarea id="pc-cl" name="cl" placeholder="One item per line"></textarea></div></div>' +
+          '<div class="field"><label for="pc-note">Why <span class="help">(optional)</span></label><textarea id="pc-note" name="note"></textarea></div>',
+        onOpen: function (f) {
+          var fill = function () {
+            var m = find(c, f.ms.value);
+            if (f.type.value === 'edit' && m) { f.title.value = m.title; f.amount.value = m.amount; f.due.value = m.dueDays; f.rev.value = m.revisionsAllowed; f.cl.value = m.checklist.map(function (x) { return x.text; }).join('\n'); }
+            if (f.type.value === 'add') { f.title.value = ''; f.amount.value = ''; f.cl.value = ''; }
+          };
+          var show = function () { $$('[data-pc]', f).forEach(function (el) { el.hidden = el.getAttribute('data-pc').split(' ').indexOf(f.type.value) < 0; }); fill(); };
+          f.type.onchange = show; f.ms.onchange = fill; show();
+        },
+        onConfirm: function (f) {
+          var t = f.type.value, ch = { type: t };
+          if (t === 'edit' || t === 'remove') ch.milestoneId = f.ms.value;
+          if (t === 'extend') { ch.milestoneId = f.ws.value; ch.extraDays = Number(f.days.value); }
+          if (t === 'add' || t === 'edit') { ch.title = f.title.value; ch.amount = Number(f.amount.value); ch.dueDays = Number(f.due.value); ch.revisionsAllowed = Number(f.rev.value); ch.checklist = f.cl.value.split('\n'); }
+          return doAction(c, { action: 'proposeChange', change: ch, note: f.note.value }, 'Proposal sent. You\'ll be told when they answer.');
+        }
+      });
+    },
+    report: function (c) {
+      var other = c.myRole === 'client' ? c.freelancer : c.client;
+      reportModal({ contractId: c.id, userId: other && other.id }, other ? other.name : 'this contract');
+    },
+    block: function (c) {
+      var other = c.myRole === 'client' ? c.freelancer : c.client;
+      if (!other) return;
+      blockToggle(other.id, other.name, c.blocked).then(function () { renderContract(c.id); });
+    },
+    decline: function (c) {
+      modal({ title: 'Decline this invitation?', confirm: 'Decline', danger: true, body: '<p>The client will be told you declined.</p>', onConfirm: function () { return doAction(c, { action: 'decline' }, 'Invitation declined').then(function (x) { go('#'); return x; }); } });
+    }
+  };
+  function splitModal(c, m, title, confirm, action, intro, done) {
+    modal({
+      title: title, confirm: confirm,
+      body: (intro || '') + '<label for="pct">Share for the freelancer: <span id="pctv" class="money">50%</span></label><input id="pct" type="range" name="pct" min="0" max="100" step="5" value="50">' +
+        '<div id="pctbar"></div><div class="field" style="margin-top:14px"><label for="sp-note">Reason' + (action === 'vote' ? '' : ' <span class="help">(optional)</span>') + '</label><textarea id="sp-note" name="note"></textarea></div>',
+      onOpen: function (f) {
+        var upd = function () { $('#pctv').textContent = f.pct.value + '%'; $('#pctbar').innerHTML = splitBar(m.amount, Number(f.pct.value), 'Split'); };
+        f.pct.addEventListener('input', upd); upd();
+      },
+      onConfirm: function (f) { return doAction(c, { action: action, milestoneId: m.id, freelancerPct: Number(f.pct.value), note: f.note.value }, done); }
+    });
+  }
+
+  /* ---------------- wallet ---------------- */
+  function renderWallet() {
+    skeleton();
+    Api.call('GET', '/api/wallet').then(function (w) {
+      $('#content').innerHTML = '<h1>Wallet</h1>' +
+        '<div class="top-grid"><div class="panel"><div class="muted small">Available balance</div><div class="balance">' + rs(w.balance) + '</div>' +
+        '<p class="small muted" style="margin:10px 0 0;max-width:60ch">' + (w.practiceMoney ? 'This is practice money. No real money moves yet. When payments launch, a licensed escrow partner will hold the money, not Holdfast.' : 'Card and bank payments are being connected. Until then, balances here can\'t be topped up or withdrawn.') + '</p></div>' +
+        (w.practiceMoney ? '<div class="panel"><form id="topup"><label for="tu">Add practice money</label><div class="row" style="flex-wrap:nowrap"><div class="unit" style="flex:1"><input id="tu" name="amount" type="number" min="1" placeholder="5000"><span>₹</span></div><button class="btn primary">Add</button></div></form></div>' : '<div class="panel"><h3>Payments</h3><p class="small muted" style="margin:6px 0 0">Adding and withdrawing money will appear here once the payment partner is live.</p></div>') + '</div>' +
+        '<div class="sec"><h2>History</h2></div><div class="panel" style="padding:4px 8px">' +
+        (w.txns.length ? '<table class="t"><thead><tr><th>Date</th><th>What happened</th><th style="text-align:right">Amount</th><th style="text-align:right">Balance</th></tr></thead><tbody>' +
+          w.txns.map(function (t) {
+            return '<tr><td class="muted small" style="white-space:nowrap">' + fmtDate(t.at) + '</td><td>' + (t.contractId ? '<a href="#c-' + t.contractId + '">' + esc(t.reason) + '</a>' : esc(t.reason)) + '</td>' +
+              '<td class="num ' + (t.amount >= 0 ? 'pos' : 'neg') + '" style="text-align:right;white-space:nowrap">' + (t.amount >= 0 ? '+' : '−') + rs(Math.abs(t.amount)) + '</td><td class="num muted" style="text-align:right">' + rs(t.balance) + '</td></tr>';
+          }).join('') + '</tbody></table>' : '<p class="muted" style="padding:14px">No transactions yet.</p>') + '</div>';
+      if ($('#topup')) $('#topup').onsubmit = function (e) {
+        e.preventDefault();
+        var amt = Number(e.target.amount.value);
+        Api.call('POST', '/api/wallet/topup', { amount: amt }).then(function () { toast('Added ' + rs(amt)); route(); }).catch(function (er) { toast(er.message, true); });
+      };
+    }).catch(function (e) { $('#content').innerHTML = '<div class="err">' + esc(e.message) + '</div>'; });
+  }
+
+  /* ---------------- profile: trust score explained ---------------- */
+  function renderProfile() {
+    var u = S.me.user, r = S.me.reputation, role = u.role;
+    var score = r.score, isNew = r.isNew || score == null;
+    var band = isNew ? ['', 'New account', 'Your score appears once you have some history.'] :
+      score >= 75 ? ['good', 'Strong', 'People can hire or work with you with confidence.'] :
+        score >= 50 ? ['warn', 'Fair', 'Some issues on record. They fade as you complete more contracts.'] :
+          ['bad', 'Needs attention', 'Recent problems are lowering trust. See below for how to raise it.'];
+    var stats = [], lines = [], tips = [];
+    if (role === 'freelancer') {
+      stats = [['Completed contracts', r.completed], ['Milestones delivered', r.delivered], ['On time', r.onTimeRate == null ? '—' : r.onTimeRate + '%'], ['Earned', rs(r.earned)], ['Abandoned', r.abandonments], ['Disputes lost', r.disputesLost]];
+      var onAdj = r.onTimeRate == null ? 0 : (r.onTimeRate - 50) / 5;
+      lines = [['Everyone starts at', 70], ['Completed contracts (+5 each, up to +25)', Math.min(25, r.completed * 5)], ['On-time delivery (vs. 50% baseline)', Math.round(onAdj * 10) / 10],
+        ['Abandoned contracts (−25 each)', -25 * r.abandonments], ['Disputes lost, under 40% awarded (−10 each)', -10 * r.disputesLost]];
+      tips = ['Post a check-in whenever you make progress: it resets your inactivity clock.', 'Submit before the due date. On-time rate moves your score every time.', 'Only start work on funded milestones, so you never need to walk away.', 'After 3 clean completions you no longer need to place a deposit.'];
+    } else if (role === 'client') {
+      stats = [['Completed contracts', r.completed], ['Paid to freelancers', rs(r.paid)], ['Average approval', r.avgApproveDays == null ? '—' : r.avgApproveDays + ' days'], ['Ignored reviews', r.autoReleases], ['Ghosted contracts', r.ghostedContracts], ['Unpaid fees', rs(r.owed)]];
+      lines = [['Everyone starts at', 70], ['Completed contracts (+5 each, up to +25)', Math.min(25, r.completed * 5)], ['Fast approvals, 2 days or less on average', r.avgApproveDays != null && r.avgApproveDays <= 2 ? 5 : 0],
+        ['Reviews you let auto-release (−8 each)', -8 * r.autoReleases], ['Disputes lost, over 60% awarded to freelancer (−10 each)', -10 * r.disputesLost], ['Contracts closed because you went silent (−20 each)', -20 * r.ghostedContracts], ['Unpaid cancellation fees', r.owed > 0 ? -10 : 0]];
+      tips = ['Review submissions within 2 days. It\'s the fastest way to raise your score.', 'Fund the next milestone when you approve, so freelancers never wait on you.', 'Use "Ask for changes" instead of going quiet. Silence counts against you.'];
+    }
+    var total = lines.reduce(function (a, l) { return a + l[1]; }, 0);
+    var R = 52, C = 2 * Math.PI * R, frac = isNew ? 0 : score / 100;
+    $('#content').innerHTML = '<div class="prof-head"><span class="av lg ' + role + '">' + initials(u.name) + '</span><div><h1>' + esc(u.name) + '</h1>' +
+      '<div class="row" style="gap:8px;margin-top:6px"><span class="chip vault">' + esc(role[0].toUpperCase() + role.slice(1)) + '</span><span class="muted small">' + esc(u.email) + '</span>' +
+      (u.google ? '<span class="chip">' + GLOGO.replace('width="18" height="18"', 'width="13" height="13"') + 'Signs in with Google' + (u.hasPassword ? ' or password' : '') + '</span>' : '') + '</div>' +
+      '<div class="row" style="gap:8px;margin-top:10px"><a class="btn sm" href="#u-' + u.id + '">See your public profile</a><a class="btn sm quiet" href="#settings">' + ic('gear') + 'Account settings</a></div></div></div>' +
+      (role === 'arbitrator'
+        ? '<div class="sec"><h2>Your record</h2></div><div class="statgrid"><div class="stat"><div class="k">Cases judged</div><div class="v">' + r.casesJudged + '</div></div></div>' +
+          '<p class="muted" style="margin-top:14px;max-width:60ch">Arbitrators don\'t have a trust score. You vote on disputes the client and freelancer couldn\'t settle, and the middle vote of the jury decides the split.</p>'
+        : '<div class="top-grid"><div class="panel"><div class="score-card"><div class="score-ring"><svg class="ring ' + band[0] + '" width="128" height="128" viewBox="0 0 128 128" aria-hidden="true"><circle class="bg" cx="64" cy="64" r="' + R + '" style="stroke-width:12"/>' +
+          '<circle class="fg" cx="64" cy="64" r="' + R + '" style="stroke-width:12" stroke-dasharray="' + C + '" stroke-dashoffset="' + C * (1 - frac) + '" transform="rotate(-90 64 64)"/></svg><div class="v">' + (isNew ? '—' : score) + '</div></div>' +
+          '<div><div class="muted small">Trust score, out of 100</div><h2 style="margin:4px 0 6px">' + band[1] + '</h2><p class="muted" style="margin:0;max-width:40ch">' + band[2] + '</p>' +
+          (role === 'freelancer' ? '<div style="margin-top:10px">' + (r.depositWaived ? '<span class="chip paid">' + ic('check') + 'Deposit waived: trusted freelancer</span>' : '<span class="chip">Deposit required until 3 clean completions</span>') + '</div>' : '') + '</div></div></div>' +
+          '<div class="panel"><h3 style="margin-bottom:8px">Who sees this</h3><p class="small muted" style="margin:0">Your score and record appear next to your name when someone ' + (role === 'client' ? 'gets your invitation' : 'invites you') + ', and on every contract page. It\'s worked out from your history on Holdfast, so it can\'t be edited by anyone.</p></div></div>' +
+          '<div class="sec"><h2>Your record</h2></div><div class="statgrid">' + stats.map(function (x) { return '<div class="stat"><div class="k">' + x[0] + '</div><div class="v">' + x[1] + '</div></div>'; }).join('') + '</div>' +
+          '<div class="cols" style="margin-top:28px"><div class="panel"><h3 style="margin-bottom:6px">How your score is worked out</h3><div class="formula">' +
+          lines.map(function (l, i) { var v = l[1]; return '<div><span>' + esc(l[0]) + '</span><b class="' + (i === 0 ? '' : v > 0 ? 'pos' : v < 0 ? 'neg' : 'muted') + '">' + (i === 0 ? v : (v > 0 ? '+' : v < 0 ? '−' : '') + Math.abs(v)) + '</b></div>'; }).join('') +
+          '<div><span><b>Total</b>' + (total > 100 || total < 0 ? ' <span class="muted small">(kept between 0 and 100)</span>' : '') + '</span><b>' + (isNew ? 'appears after your first activity' : score) + '</b></div></div></div>' +
+          '<div class="panel"><h3 style="margin-bottom:10px">How to raise it</h3><ul style="margin:0;padding-left:18px;display:grid;gap:8px" class="small">' + tips.map(function (t) { return '<li>' + esc(t) + '</li>'; }).join('') + '</ul></div></div>') +
+      '<div class="sec"><h2>Appearance</h2></div><div class="panel tight"><div class="row">' +
+      [['light', 'sun', 'Light'], ['dark', 'moon', 'Dark'], ['auto', 'auto', 'Match my device']].map(function (t) { return '<button class="btn" data-theme-set="' + t[0] + '">' + ic(t[1]) + t[2] + '</button>'; }).join('') +
+      '</div><p class="help" style="margin-top:10px">Dark mode uses dark grey and softer colours, not pure black, to reduce eye strain.</p></div>';
+    $$('#content [data-theme-set]').forEach(function (b) { b.onclick = function () { Theme.set(b.getAttribute('data-theme-set')); }; });
+    Theme.apply();
+  }
+
+
+  /* ---------------- email links: verify, reset, forgot; demo mailbox ---------------- */
+  function plainPage(inner) {
+    if (demoTimer) clearInterval(demoTimer);
+    $('#app').innerHTML = navbar('auth') + '<main class="authpage"><div class="auth" style="max-width:480px;margin:0 auto">' + inner + '</div></main>' + footer();
+    bindNavbar(); window.scrollTo(0, 0);
+  }
+  function errBox(msg) { return '<div class="err">' + ic('alert') + '<span>' + esc(msg) + '</span></div>'; }
+  function finishVerify(t) {
+    history.replaceState(null, '', location.pathname + '#');
+    plainPage('<h1 style="font-size:28px">Confirming your email…</h1>');
+    Api.call('POST', '/api/verify', { token: t }).then(function (r) {
+      plainPage('<h1 style="font-size:28px">' + ic('check') + ' Email confirmed</h1><p class="muted">' + esc(r.email) + ' is confirmed. You can create and accept contracts now.</p><a class="btn primary block" href="#' + (Api.token ? '' : 'login') + '">' + (Api.token ? 'Go to my contracts' : 'Log in') + '</a>');
+    }).catch(function (e) {
+      plainPage('<h1 style="font-size:28px">That link didn\'t work</h1>' + errBox(e.message) + '<p class="muted small">Links work once and expire after 48 hours. Log in and choose "Resend link" to get a new one.</p><a class="btn block" href="#">Continue</a>');
+    });
+  }
+  function renderForgot() {
+    plainPage('<h1 style="font-size:28px">Reset your password</h1><p class="muted">Enter your account\'s email. If it\'s registered, we\'ll send a link that works for 1 hour.</p>' +
+      '<form id="fgform" novalidate><div class="field"><label for="fg-email">Email</label><input id="fg-email" name="email" type="email" autocomplete="email"></div><button class="btn primary block">Send reset link</button><div class="aerr" aria-live="assertive"></div></form>' +
+      '<p class="small" style="margin-top:14px"><a href="#login">Back to log in</a></p>');
+    $('#fg-email').focus();
+    $('#fgform').onsubmit = function (e) {
+      e.preventDefault();
+      var em = e.target.email.value.trim();
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(em)) { $('.aerr').innerHTML = errBox('Enter a valid email'); return; }
+      Api.call('POST', '/api/password/forgot', { email: em }).then(function () {
+        plainPage('<h1 style="font-size:28px">' + ic('mail') + ' Check your email</h1><p class="muted">If ' + esc(em) + ' has a Holdfast account, a reset link is on its way. It works for 1 hour.</p>' +
+          (Api.flags.demo && Api.flags.mail === 'outbox' ? '<a class="btn primary block" href="#outbox">Open the demo mailbox</a>' : '') + '<p class="small" style="margin-top:14px"><a href="#login">Back to log in</a></p>');
+      }).catch(function (er) { $('.aerr').innerHTML = errBox(er.message); });
+    };
+  }
+  function renderReset(t) {
+    plainPage('<h1 style="font-size:28px">Choose a new password</h1><p class="muted">You\'ll be signed out on every device, then you can log in with the new password.</p>' +
+      '<form id="rsform" novalidate><div class="field"><label for="rs-pw">New password</label><input id="rs-pw" name="password" type="password" autocomplete="new-password"><div class="help">At least 8 characters. Avoid common passwords.</div></div>' +
+      '<div class="field"><label for="rs-pw2">Type it again</label><input id="rs-pw2" name="password2" type="password" autocomplete="new-password"></div><button class="btn primary block">Save new password</button><div class="aerr" aria-live="assertive"></div></form>');
+    $('#rs-pw').focus();
+    $('#rsform').onsubmit = function (e) {
+      e.preventDefault();
+      var f = e.target;
+      if (f.password.value !== f.password2.value) { $('.aerr').innerHTML = errBox('The two passwords don\'t match'); return; }
+      Api.call('POST', '/api/password/reset', { token: t, password: f.password.value }).then(function () {
+        Api.setToken(null); history.replaceState(null, '', location.pathname + '#login'); renderAuth('login'); toast('Password changed. Log in with your new password.');
+      }).catch(function (er) { $('.aerr').innerHTML = errBox(er.message); });
+    };
+  }
+  function linkify(text) {
+    return esc(text).replace(/(https?:\/\/[^\s<]+|\/#[a-z0-9-]+)/gi, function (u) { return '<a href="' + u + '">' + u + '</a>'; });
+  }
+  function renderOutbox() {
+    if (!Api.flags.demo) { go('#'); return; }
+    plainPage('<h1 style="font-size:28px">Demo mailbox</h1><p class="muted">In demo mode, emails aren\'t sent. They appear here instead, so you can click the links.</p><div id="mbox"><div class="skel" style="height:80px"></div></div>');
+    $('.auth').style.maxWidth = '720px';
+    Api.call('GET', '/api/dev/mailbox').then(function (r) {
+      $('#mbox').innerHTML = r.emails.length ? r.emails.map(function (m) {
+        return '<div class="panel" style="margin-top:12px"><div class="row between"><b>' + esc(m.subject) + '</b><span class="tiny muted">' + fmtDate(m.at) + '</span></div><div class="tiny muted">To ' + esc(m.to) + '</div><div class="small" style="white-space:pre-wrap;margin-top:10px">' + linkify(m.text) + '</div></div>';
+      }).join('') : '<p class="muted">No emails yet.</p>';
+    }).catch(function (e) { $('#mbox').innerHTML = errBox(e.message); });
+  }
+
+  /* ---------------- settings ---------------- */
+  function renderSettings() {
+    skeleton();
+    Promise.all([Api.call('GET', '/api/account/sessions'), Api.call('GET', '/api/account/prefs'), Api.call('GET', '/api/account/blocks')]).then(function (res) {
+      var u = S.me.user, sessions = res[0].sessions, prefs = res[1].email, blocked = res[2].blocked;
+      var PREFS = [['invite', 'Invitations and new contracts'], ['deadline', 'Deadlines and reminders'], ['dispute', 'Disputes'], ['message', 'New messages'], ['activity', 'Other contract activity']];
+      function device(ua) {
+        ua = ua || '';
+        var b = /Edg\//.test(ua) ? 'Edge' : /Chrome\//.test(ua) ? 'Chrome' : /Firefox\//.test(ua) ? 'Firefox' : /Safari\//.test(ua) ? 'Safari' : 'Browser';
+        var o = /Windows/.test(ua) ? 'Windows' : /Android/.test(ua) ? 'Android' : /iPhone|iPad/.test(ua) ? 'iPhone or iPad' : /Mac OS/.test(ua) ? 'Mac' : /Linux/.test(ua) ? 'Linux' : '';
+        return b + (o ? ' on ' + o : '');
+      }
+      $('#content').innerHTML = '<h1>Settings</h1>' +
+        '<div class="settings">' +
+        '<section class="panel"><h2>Profile</h2><form id="st-name" class="row" style="flex-wrap:nowrap;align-items:flex-end"><div class="field" style="flex:1;margin:0"><label for="st-n">Name</label><input id="st-n" name="name" value="' + esc(u.name) + '" autocomplete="name"></div><button class="btn">Save</button></form></section>' +
+        '<section class="panel"><h2>Email</h2><p class="small muted" style="margin-top:0">Now: <b style="color:var(--ink)">' + esc(u.email) + '</b> ' + (u.emailVerified ? '<span class="chip paid">' + ic('check') + 'Confirmed</span>' : '<span class="chip signal">Not confirmed</span>') +
+          (u.pendingEmail ? '<br>Waiting for you to confirm <b>' + esc(u.pendingEmail) + '</b>.' : '') + '</p>' +
+          (u.hasPassword ? '<form id="st-email"><div class="mb-grid"><div class="field"><label for="st-e">New email</label><input id="st-e" name="email" type="email" autocomplete="email"></div><div class="field"><label for="st-ep">Your password</label><input id="st-ep" name="password" type="password" autocomplete="current-password"></div></div><button class="btn">Send confirmation link</button><p class="help">We\'ll switch your account to the new email after you click the link we send there.</p></form>'
+            : '<p class="small muted">Set a password below before changing your email.</p>') + '</section>' +
+        '<section class="panel"><h2>' + (u.hasPassword ? 'Password' : 'Set a password') + '</h2>' + (!u.hasPassword ? '<p class="small muted" style="margin-top:0">You sign in with Google. Add a password to also sign in with your email.</p>' : '') +
+          '<form id="st-pw"><div class="mb-grid">' + (u.hasPassword ? '<div class="field"><label for="st-cur">Current password</label><input id="st-cur" name="current" type="password" autocomplete="current-password"></div>' : '') +
+          '<div class="field"><label for="st-new">New password</label><input id="st-new" name="password" type="password" autocomplete="new-password"></div></div><button class="btn">' + (u.hasPassword ? 'Change password' : 'Set password') + '</button><p class="help">At least 8 characters. Other devices are signed out when it changes.</p></form></section>' +
+        '<section class="panel"><h2>Email notifications</h2><p class="small muted" style="margin-top:0">Every update also appears under Notifications in the app. Emails are grouped, so you get at most one every few minutes.</p>' +
+          (u.emailVerified ? '' : '<p class="small neg">Emails start once your address is confirmed.</p>') +
+          '<form id="st-prefs">' + PREFS.map(function (p) { return '<label class="check"><input type="checkbox" name="' + p[0] + '"' + (prefs[p[0]] ? ' checked' : '') + '>' + p[1] + '</label>'; }).join('') + '</form></section>' +
+        '<section class="panel"><h2>Where you\'re signed in</h2><div class="sessions">' + sessions.map(function (x) {
+          return '<div class="sess"><div><b>' + esc(device(x.ua)) + '</b>' + (x.current ? ' <span class="chip vault">This device</span>' : '') + '<div class="tiny muted">Last active ' + fmtDate(x.lastSeen) + (x.ip ? ', from ' + esc(x.ip) : '') + '. Signed in ' + fmtDay(x.created) + '.</div></div>' +
+            (x.current ? '' : '<button class="btn sm quiet" data-revoke="' + esc(x.id) + '">Sign out</button>') + '</div>';
+        }).join('') + '</div>' + (sessions.length > 1 ? '<button class="btn sm" data-others>Sign out everywhere else</button>' : '') + '</section>' +
+        '<section class="panel"><h2>Blocked people</h2>' + (blocked.length ? blocked.map(function (b) { return '<div class="sess"><b>' + esc(b.name) + '</b><button class="btn sm quiet" data-unblock="' + b.id + '" data-name="' + esc(b.name) + '">Unblock</button></div>'; }).join('') : '<p class="small muted" style="margin:0">Nobody. You can block someone from a contract page or their profile.</p>') + '</section>' +
+        '<section class="panel"><h2>Your data</h2><p class="small muted" style="margin-top:0">Download everything Holdfast holds about you: your account, contracts, payments, notifications and reviews.</p><button class="btn" data-mydata>' + ic('download') + 'Download my data</button></section>' +
+        '<section class="panel dangerzone"><h2>Delete account</h2><p class="small muted" style="margin-top:0">Your name and email are removed. Contract records stay for the other side, so they can prove what happened. You need to finish or cancel open contracts first.</p><button class="btn danger" data-delete>Delete my account</button></section>' +
+        '</div>';
+      function form(id, fn) { var f = $(id); if (f) f.onsubmit = function (e) { e.preventDefault(); var b = $('button', f); if (b) b.disabled = true; Promise.resolve(fn(f)).then(function (msg) { if (msg) toast(msg); return loadMe().then(function () { shell('settings'); renderSettings(); }); }).catch(function (er) { if (b) b.disabled = false; toast(er.message, true); }); }; }
+      form('#st-name', function (f) { return Api.call('POST', '/api/account/profile', { name: f.name.value }).then(function () { return 'Name saved'; }); });
+      form('#st-email', function (f) { return Api.call('POST', '/api/account/email', { email: f.email.value, password: f.password.value }).then(function () { return 'Check ' + f.email.value + ' for a confirmation link'; }); });
+      form('#st-pw', function (f) { return Api.call('POST', '/api/account/password', { current: f.current ? f.current.value : '', password: f.password.value }).then(function () { return 'Password saved. Other devices were signed out.'; }); });
+      $$('#st-prefs input').forEach(function (cb) {
+        cb.onchange = function () {
+          var body = { email: {} }; body.email[cb.name] = cb.checked;
+          Api.call('POST', '/api/account/prefs', body).then(function () { toast('Saved'); }).catch(function (e) { cb.checked = !cb.checked; toast(e.message, true); });
+        };
+      });
+      $$('[data-revoke]').forEach(function (b) { b.onclick = function () { Api.call('POST', '/api/account/sessions/revoke', { id: b.getAttribute('data-revoke') }).then(function () { toast('Signed out that device'); renderSettings(); }).catch(function (e) { toast(e.message, true); }); }; });
+      var ob = $('[data-others]'); if (ob) ob.onclick = function () { Api.call('POST', '/api/account/logout-others').then(function () { toast('Signed out everywhere else'); renderSettings(); }).catch(function (e) { toast(e.message, true); }); };
+      $$('[data-unblock]').forEach(function (b) { b.onclick = function () { blockToggle(b.getAttribute('data-unblock'), b.getAttribute('data-name'), true).then(renderSettings); }; });
+      $('[data-mydata]').onclick = function () { Api.download('/api/account/export.json', 'holdfast-my-data.json', function () { return Api.call('GET', '/api/account/export'); }).catch(function (e) { toast(e.message, true); }); };
+      $('[data-delete]').onclick = function () {
+        modal({
+          title: 'Delete your account?', confirm: 'Delete my account', danger: true, sub: 'This can\'t be undone.',
+          body: (u.hasPassword ? '<div class="field"><label for="del-pw">Your password</label><input id="del-pw" name="password" type="password" autocomplete="current-password"></div>' : '') +
+            '<div class="field"><label for="del-c">Type DELETE to confirm</label><input id="del-c" name="confirm" autocomplete="off"></div>',
+          onConfirm: function (f) {
+            return Api.call('POST', '/api/account/delete', { password: f.password ? f.password.value : '', confirm: f.confirm.value }).then(function () { Api.setToken(null); Live.stop(); location.hash = ''; route(); return 'Your account was deleted'; });
+          }
+        });
+      };
+    }).catch(function (e) { $('#content').innerHTML = errBox(e.message); });
+  }
+
+  /* ---------------- someone's public profile ---------------- */
+  function renderPerson(id) {
+    skeleton();
+    Api.call('GET', '/api/users/' + id).then(function (r) {
+      var p = r.user, mine = p.id === S.me.user.id, rv = p.reviews || [];
+      $('#content').innerHTML = '<div class="crumbs"><a href="#">Contracts</a> / ' + esc(p.name) + '</div>' +
+        '<div class="prof-head"><span class="av lg ' + p.role + '">' + initials(p.name) + '</span><div><h1>' + esc(p.name) + '</h1>' +
+        '<div class="row" style="gap:8px;margin-top:6px"><span class="chip vault">' + esc(p.role[0].toUpperCase() + p.role.slice(1)) + '</span>' + trust(p) +
+        (p.reviewCount ? '<span class="small">' + starsHtml(Math.round(p.stars)) + ' ' + p.stars + ' from ' + p.reviewCount + ' review' + (p.reviewCount > 1 ? 's' : '') + '</span>' : '') + '</div>' +
+        (p.frozen ? '<div class="banner-line danger" style="margin-top:10px">' + ic('alert') + '<span>This account is suspended.</span></div>' : '') + '</div></div>' +
+        (mine ? '<p class="muted">This is how other people see you.</p>' : '<div class="row" style="margin-top:4px"><button class="btn sm" data-rep>' + ic('flag') + 'Report</button><button class="btn sm quiet" data-blk>' + (p.blockedByMe ? 'Unblock' : 'Block') + '</button></div>') +
+        '<div class="sec"><h2>Reviews</h2></div>' + (rv.length ? '<div class="panel">' + rv.map(function (x) { return '<div class="review">' + starsHtml(x.stars) + '<div><b>' + esc(x.byName) + '</b> <span class="muted small">' + fmtDay(x.at) + (x.contractTitle ? ', ' + esc(x.contractTitle) : '') + '</span>' + (x.text ? '<p style="margin:4px 0 0">' + esc(x.text) + '</p>' : '') + '</div></div>'; }).join('') + '</div>'
+          : '<p class="muted">No reviews yet. Reviews appear after a contract ends.</p>');
+      var rb = $('[data-rep]'); if (rb) rb.onclick = function () { reportModal({ userId: p.id }, p.name); };
+      var bb = $('[data-blk]'); if (bb) bb.onclick = function () { blockToggle(p.id, p.name, p.blockedByMe).then(function () { renderPerson(id); }); };
+    }).catch(function (e) { $('#content').innerHTML = errBox(e.message); });
+  }
+
+  /* ---------------- admin console ---------------- */
+  function renderAdmin() {
+    if (!S.me.isAdmin) { go('#'); return; }
+    skeleton();
+    var tab = S.adminTab || 'reports';
+    Promise.all([Api.call('GET', '/api/admin/stats'), Api.call('GET', tab === 'users' ? '/api/admin/users' + (S.adminQ ? '?q=' + encodeURIComponent(S.adminQ) : '') : '/api/admin/' + tab)]).then(function (res) {
+      var st = res[0], d = res[1], body = '';
+      if (tab === 'reports') body = d.reports.length ? d.reports.map(function (x) {
+        return '<div class="arow"><div><b>' + esc(x.reason.replace(/-/g, ' ')) + '</b> <span class="chip ' + (x.status === 'open' ? 'signal' : 'paid') + '">' + x.status + '</span><div class="small">' + esc(x.details || 'No details') + '</div>' +
+          '<div class="tiny muted">From ' + esc(x.byName) + (x.userName ? ' about ' + esc(x.userName) : '') + (x.contractTitle ? ', contract "' + esc(x.contractTitle) + '"' : '') + ', ' + fmtDate(x.at) + (x.resolution ? '. Outcome: ' + esc(x.resolution) : '') + '</div></div>' +
+          '<div class="row" style="gap:6px">' + (x.contractId ? '<a class="btn sm quiet" href="#ac-' + x.contractId + '">Contract</a>' : '') + (x.userId ? '<button class="btn sm quiet" data-freeze="' + x.userId + '" data-name="' + esc(x.userName) + '">Suspend user</button>' : '') +
+          (x.status === 'open' ? '<button class="btn sm" data-resolve="' + x.id + '">Resolve</button>' : '') + '</div></div>';
+      }).join('') : '<p class="muted">No reports.</p>';
+      if (tab === 'users') body = '<form class="searchbox" id="aq" role="search" style="margin-bottom:12px"><label class="sr" for="aqi">Search users</label>' + ic('search') + '<input id="aqi" name="q" placeholder="Name or email" value="' + esc(S.adminQ || '') + '"></form>' +
+        d.users.map(function (x) {
+          return '<div class="arow"><div><b>' + esc(x.name) + '</b> <span class="chip">' + x.role + '</span>' + (x.frozen ? ' <span class="chip danger">Suspended</span>' : '') + (x.emailVerified ? '' : ' <span class="chip signal">Unconfirmed email</span>') +
+            '<div class="tiny muted">' + esc(x.email) + ', joined ' + fmtDay(x.createdAt) + (x.frozen ? '. Reason: ' + esc(x.frozen.reason) : '') + '</div></div><div class="row" style="gap:6px"><a class="btn sm quiet" href="#u-' + x.id + '">Profile</a>' +
+            (x.id === S.me.user.id ? '' : x.frozen ? '<button class="btn sm" data-unfreeze="' + x.id + '">Lift suspension</button>' : '<button class="btn sm quiet" data-freeze="' + x.id + '" data-name="' + esc(x.name) + '">Suspend</button>') + '</div></div>';
+        }).join('');
+      if (tab === 'disputes') body = d.disputes.length ? d.disputes.map(function (x) {
+        return '<div class="arow"><div><b>' + esc(x.contractTitle) + '</b>, ' + esc(x.milestone) + ' <span class="money">' + rs(x.amount) + '</span> <span class="chip ' + (x.stage === 'resolved' ? 'paid' : 'danger') + '">' + x.stage + '</span>' +
+          '<div class="small">"' + esc(x.reason) + '"</div><div class="tiny muted">' + esc(x.client) + ' and ' + esc(x.freelancer) + ', opened ' + fmtDate(x.openedAt) + (x.stage === 'jury' ? ', jury: ' + esc(x.jurors.join(', ') || 'waiting for arbitrators') + ', ' + x.votes + ' votes' : '') + (x.outcome ? ', settled at ' + x.outcome.freelancerPct + '% to the freelancer' : '') + '</div></div>' +
+          '<a class="btn sm quiet" href="#ac-' + x.contractId + '">Open</a></div>';
+      }).join('') : '<p class="muted">No disputes.</p>';
+      $('#content').innerHTML = '<h1>Admin</h1><div class="summary">' + [['People', st.users], ['Contracts running', st.activeContracts], ['In escrow', rs(st.escrowHeld)], ['Open disputes', st.openDisputes], ['Open reports', st.openReports], ['Suspended', st.frozen]].map(function (x) { return '<div><div class="k">' + x[0] + '</div><div class="v">' + x[1] + '</div></div>'; }).join('') + '</div>' +
+        '<div class="panel" style="margin-top:24px"><div class="tabs" role="tablist">' + [['reports', 'Reports'], ['disputes', 'Disputes'], ['users', 'People']].map(function (t) { return '<button role="tab" aria-selected="' + (t[0] === tab) + '" class="' + (t[0] === tab ? 'on' : '') + '" data-atab="' + t[0] + '">' + t[1] + '</button>'; }).join('') + '</div>' + body + '</div>';
+      $$('[data-atab]').forEach(function (b) { b.onclick = function () { S.adminTab = b.getAttribute('data-atab'); renderAdmin(); }; });
+      var aq = $('#aq'); if (aq) aq.onsubmit = function (e) { e.preventDefault(); S.adminQ = aq.q.value.trim(); renderAdmin(); };
+      $$('[data-resolve]').forEach(function (b) {
+        b.onclick = function () { modal({ title: 'Resolve this report', confirm: 'Mark resolved', body: '<div class="field"><label for="rs-n">What did you do? <span class="help">(the reporter is told)</span></label><textarea id="rs-n" name="note"></textarea></div>', onConfirm: function (f) { return Api.call('POST', '/api/admin/reports/' + b.getAttribute('data-resolve') + '/resolve', { note: f.note.value }).then(function () { renderAdmin(); return 'Report resolved'; }); } }); };
+      });
+      $$('[data-freeze]').forEach(function (b) {
+        b.onclick = function () { modal({ title: 'Suspend ' + b.getAttribute('data-name') + '?', confirm: 'Suspend', danger: true, sub: 'They\'re signed out and can\'t log in. Their contracts keep their money in escrow.', body: '<div class="field"><label for="fz-r">Reason <span class="help">(they\'ll see it)</span></label><input id="fz-r" name="reason"></div>', onConfirm: function (f) { return Api.call('POST', '/api/admin/users/' + b.getAttribute('data-freeze') + '/freeze', { reason: f.reason.value }).then(function () { renderAdmin(); return 'Account suspended'; }); } }); };
+      });
+      $$('[data-unfreeze]').forEach(function (b) { b.onclick = function () { Api.call('POST', '/api/admin/users/' + b.getAttribute('data-unfreeze') + '/unfreeze').then(function () { toast('Suspension lifted'); renderAdmin(); }).catch(function (e) { toast(e.message, true); }); }; });
+    }).catch(function (e) { $('#content').innerHTML = errBox(e.message); });
+  }
+
+  /* ---------------- live updates: redraw when something changes for you ---------------- */
+  function softRefresh() {
+    if (!Api.token || $('.overlay') || $('.drawer') || location.hash === '#new' || location.hash === '#settings') return;
+    if (document.activeElement && /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName) && document.activeElement.id !== 'cq') return;
+    var y = window.scrollY; route(); setTimeout(function () { window.scrollTo(0, y); }, 50);
+  }
+  var Live = {
+    es: null, t: null,
+    start: function () {
+      if (Api.mode !== 'server' || this.es || !window.EventSource) return;
+      var self = this;
+      this.es = new EventSource('/api/events');
+      this.es.addEventListener('change', function () { self.changed(); });
+      this.es.onerror = function () { if (self.es && self.es.readyState === 2) { self.es = null; if (Api.token) setTimeout(function () { self.start(); }, 10000); } };
+    },
+    stop: function () { if (this.es) { this.es.close(); this.es = null; } },
+    changed: function () { clearTimeout(this.t); this.t = setTimeout(softRefresh, 300); }
+  };
+
+  /* ---------------- start ---------------- */
+  window.addEventListener('hashchange', route);
+  Api.init().then(function () { renderBanner(); route(); });
+  // keep clocks fresh while the page is open
+  setInterval(softRefresh, 60000);
+})();
