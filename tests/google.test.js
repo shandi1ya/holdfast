@@ -1,8 +1,8 @@
-/* Tests for Google sign-in, using simulated Google keys. Run:  node test-google.js */
+/* Tests for Google sign-in, using simulated Google keys. Run:  node tests/google.test.js */
 const assert = require('assert');
 const crypto = require('crypto');
-const google = require('./google.js');
-const { createApp, emptyStore } = require('./public/core.js');
+const google = require('../server/google.js');
+const { createApp, emptyStore } = require('../public/core.js');
 
 let passed = 0;
 function test(name, fn) { fn(); passed++; console.log('  ✓ ' + name); }

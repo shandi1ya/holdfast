@@ -7,9 +7,9 @@ This guide needs no coding. For a quick start from a terminal, see the [README](
 1. **Install Node.js 22 or newer** (one time). Go to https://nodejs.org, download the **LTS** version and install it with the default options.
 2. **Get the code.** On the [repository page](https://github.com/shandi1ya/holdfast), click **Code → Download ZIP** and unzip it anywhere, for example your Desktop.
 3. **Start it**
-   - **Windows:** double-click `start-windows.bat`
-   - **Mac:** right-click `start-mac.command` → Open (the first time macOS asks you to confirm)
-   - **Any computer:** open a terminal in this folder and type `node server.js`
+   - **Windows:** open the `scripts` folder and double-click `start-windows.bat`
+   - **Mac:** open the `scripts` folder, right-click `start-mac.command` → Open (the first time macOS asks you to confirm)
+   - **Any computer:** open a terminal in this folder and type `npm start`
 4. Open **http://localhost:3000** in your browser.
 5. Click **Log in**, then pick a demo account (password `demo123` for all of them). Use the account menu at the bottom left to switch between client, freelancer, arbitrator and admin, and see the same contract from each side.
 6. Use **+1 day / +1 week** on the demo clock to fast-forward. Review windows and inactivity limits take days, and the clock lets you watch auto-release and abandonment happen in seconds.

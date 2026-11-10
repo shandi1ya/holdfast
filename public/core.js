@@ -6,7 +6,7 @@
  * reputation and the tamper-evident activity log.
  *
  * The same file runs in two places:
- *   - on the server (server.js), which saves data to data/db.json
+ *   - on the server (server/index.js), which saves data to SQLite
  *   - in the browser (demo mode), which saves data to localStorage
  *
  * Everything talks to it through one function:  app.handle(method, path, body, token)
