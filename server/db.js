@@ -14,7 +14,7 @@ process.emitWarning = function (w, ...rest) {
   return origEmit.call(process, w, ...rest);
 };
 
-const OBJECTS = ['users', 'sessions', 'contracts', 'files', 'reports', 'tokens', 'oauthPending'];
+const OBJECTS = ['users', 'sessions', 'contracts', 'files', 'reports', 'tokens', 'oauthPending', 'visits'];
 const ARRAYS = ['notifications', 'txns', 'outbox'];
 const META = ['version', 'clock', 'seq', 'emailQueue'];
 

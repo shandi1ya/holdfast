@@ -7,11 +7,15 @@ There are two ways to put Holdfast online:
 
 ## Just showing the project? Use Vercel (free, 5 minutes)
 
-If you only want a live link for your portfolio, you don't need a server at all. Holdfast's frontend has a **browser demo mode**: the same rules engine (`public/core.js`) runs inside each visitor's browser and saves to their browser's storage. The included `vercel.json` publishes just the `public` folder.
+If you only want a live link for your portfolio, you don't need a server at all. Holdfast's frontend has a **browser demo mode**: the same rules engine (`public/core.js`) runs inside each visitor's browser and saves to their browser's storage. The included `vercel.json` publishes just the `public` folder, after filling in your site's address for search engines and link previews.
 
 1. Sign up at **vercel.com** with your GitHub account (the free Hobby plan is enough).
-2. Click **Add New → Project**, import `holdfast`, and click **Deploy**. There's nothing to change: `vercel.json` already says there's no build step and which folder to publish.
+2. Click **Add New → Project**, import `holdfast`, and click **Deploy**. There's nothing to change: `vercel.json` already says how to build the site and which folder to publish.
 3. Your site is live at `https://holdfast-xxxx.vercel.app`. Every push to `main` redeploys it.
+4. Optional, to see how many people visit: open the project's **Analytics** tab in Vercel and click **Enable**, then redeploy. Visits are counted only for people who choose "Allow" on the cookie notice.
+5. Optional, to show a contact email in the footer, privacy policy and terms: under **Settings → Environment Variables**, add `CONTACT_EMAIL` with your address, then redeploy. Until then the contact link points to the GitHub page.
+
+If you add your own domain later, Vercel uses it automatically for the sitemap and link previews. To force a particular address, add `SITE_URL` (for example `https://holdfast.yourname.com`) the same way.
 
 What visitors get: the full app with demo accounts, the demo clock and every escrow rule. What they don't get: real sign-ups shared between people, emails, Google sign-in, file storage or PDFs from the server, because those need the backend. Each visitor's data stays in their own browser, and the **Reset demo** button clears it.
 
@@ -40,6 +44,7 @@ Copy `.env.example` to `.env` (or type the same values into your host's "Environ
 | `PUBLIC_URL` | Your address, e.g. `https://holdfast.yourname.com` (must start with `https://`). On Render and Railway it defaults to the address they give you. |
 | `DEMO_MODE` | `false` (this is automatic once PUBLIC_URL is a real address; it turns off demo accounts, the demo clock and the on-screen mailbox) |
 | `ADMIN_EMAILS` | Your email. Sign up with it and you get the Admin console. |
+| `CONTACT_EMAIL` | The address visitors can write to. Shown in the footer, privacy policy and terms. |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM` | From your email provider (below) |
 | `DATA_DIR` | The path of the persistent disk, e.g. `/data` |
 | `TRUST_PROXY` | `true` behind Caddy, Nginx or Fly (set automatically on Render and Railway) |
@@ -78,6 +83,7 @@ The repository includes a `deploy/render.yaml` Blueprint, so Render reads the se
 3. Render asks for the values marked in `deploy/render.yaml`:
    - `ADMIN_EMAILS`: the email you will sign up with (you get the Admin console).
    - `SMTP_HOST`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM`: from your email provider (Step 1).
+   - `CONTACT_EMAIL`: the address visitors can write to. You can leave it empty and add it later.
 4. Wait for the first deploy (a few minutes). Your site is live at `https://holdfast-xxxx.onrender.com`, with HTTPS and demo mode off.
 5. Optional: under **Environment**, add `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`, and in Google Cloud add `https://your-address/auth/google/callback` as a redirect URI.
 6. Optional: under **Settings → Custom Domains**, add your own domain, then set `PUBLIC_URL` to it.
@@ -168,7 +174,9 @@ Put a proxy with HTTPS in front (Caddy as above, or your host's).
 - [ ] `PUBLIC_URL` starts with `https://`
 - [ ] Email arrives (sign-up confirmation, password reset)
 - [ ] `ADMIN_EMAILS` set and the Admin console opens
+- [ ] `CONTACT_EMAIL` set, and it shows at the bottom of the home page
+- [ ] `/robots.txt` and `/sitemap.xml` show your real address, and a made-up address such as `/xyz` shows the page-not-found page
 - [ ] `data` folder is on a persistent disk, and backups are copied off the server
 - [ ] Google sign-in redirect URI matches `PUBLIC_URL/auth/google/callback` (if used)
-- [ ] Terms of service and privacy policy written with a lawyer
+- [ ] Terms of use and privacy policy (`public/terms.html`, `public/privacy.html`) reviewed by a lawyer. The ones included describe the prototype accurately but are not legal advice
 - [ ] Wallet still says practice money until a licensed escrow partner is connected
