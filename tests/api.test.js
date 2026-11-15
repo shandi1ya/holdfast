@@ -1,9 +1,10 @@
 /*
  * HTTP tests for the real server: security headers, cookies, CSRF, rate limits, uploads,
- * downloads, live updates, PDF records, health check, production mode and SMTP email.
+ * downloads, live updates, PDF records, health check, production mode and SMTP email,
+ * plus the public-site basics: page not found, robots.txt, sitemap, link previews, icons, visit counts.
  * Run:  node tests/api.test.js
  */
-const { spawn } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 const net = require('net');
 const fs = require('fs');
 const os = require('os');
@@ -172,6 +173,74 @@ check('forms: oversized or odd JSON bodies are refused safely', async (S) => {
     assert(!/stack|node:|\/home\//.test(await r.text()));
   }
 });
+check('site basics: page-not-found page, robots.txt, sitemap, link previews, icons', async ({ base }) => {
+  const nf = await fetch(base + '/no-such-page');
+  assert.strictEqual(nf.status, 404);
+  assert(/text\/html/.test(nf.headers.get('content-type')), 'the 404 is a real page');
+  assert((await nf.text()).includes('This page isn\'t here'));
+  assert(nf.headers.get('content-security-policy'), 'the 404 page carries the security headers too');
+  const robots = await (await fetch(base + '/robots.txt')).text();
+  assert(robots.includes('Sitemap: ' + base + '/sitemap.xml'), 'robots.txt points at the sitemap with the full address');
+  const sm = await fetch(base + '/sitemap.xml');
+  assert(/xml/.test(sm.headers.get('content-type')));
+  const smText = await sm.text();
+  assert(smText.includes('<loc>' + base + '/</loc>') && smText.includes('<loc>' + base + '/privacy</loc>') && smText.includes('<loc>' + base + '/terms</loc>'));
+  const home = await (await fetch(base + '/')).text();
+  assert(home.includes('<meta property="og:image" content="' + base + '/og.png">'), 'link-preview image has a full address');
+  assert(/<meta name="description" content="[^"]{50,}">/.test(home), 'home page has a description');
+  assert(home.includes('<meta name="hf-analytics" content="server">'));
+  for (const page of ['/', '/privacy', '/terms', '/no-such-page']) {
+    const html = await (await fetch(base + page)).text();
+    assert(!/%[A-Z_]+%/.test(html), page + ' has no unfilled markers');
+    assert(/<title>[^<]{10,}<\/title>/.test(html), page + ' has a title');
+  }
+  const privacy = await (await fetch(base + '/privacy')).text();
+  assert(privacy.includes('<title>Privacy policy | Holdfast</title>') && privacy.includes('<link rel="canonical" href="' + base + '/privacy">'));
+  assert((await (await fetch(base + '/terms')).text()).includes('<title>Terms of use | Holdfast</title>'));
+  const old = await fetch(base + '/privacy.html', { redirect: 'manual' });
+  assert.strictEqual(old.status, 301); assert.strictEqual(old.headers.get('location'), '/privacy');
+  for (const [file, type] of [['/favicon.ico', 'image/x-icon'], ['/favicon.svg', 'image/svg+xml'], ['/apple-touch-icon.png', 'image/png'], ['/icon-192.png', 'image/png'], ['/icon-512.png', 'image/png'], ['/og.png', 'image/png'], ['/site.webmanifest', 'application/manifest+json']]) {
+    const r = await fetch(base + file);
+    assert.strictEqual(r.status, 200, file); assert.strictEqual(r.headers.get('content-type'), type, file);
+  }
+  const ui = fs.readFileSync(path.join(__dirname, '..', 'public', 'ui.js'), 'utf8');
+  assert(!/<img(?![^>]*\balt="[^"]+)/.test(ui), 'every image in the app has alt text');
+});
+
+check('visit counts: anonymous, known page names only, totals for admins only', async (S) => {
+  const noHeader = await fetch(S.base + '/api/visit', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"page":"home"}' });
+  assert.strictEqual(noHeader.status, 403, 'other sites cannot inflate the counts');
+  for (const page of ['home', 'home', '<script>alert(1)</script>', '__proto__']) assert.strictEqual((await post(S.base, '/api/visit', { page })).r.status, 200);
+  const admin = await post(S.base, '/api/login', { email: 'admin@demo.in', password: 'demo123' });
+  const v = await (await fetch(S.base + '/api/admin/visits', { headers: { Cookie: cookieOf(admin.r) } })).json();
+  assert.strictEqual(v.days.length, 30);
+  assert.deepStrictEqual(Object.keys(v.days[0]).sort(), ['day', 'pages', 'total'], 'only a day, a total and page names are kept');
+  assert.strictEqual(v.days[0].total, 4);
+  assert.deepStrictEqual(v.days[0].pages, { home: 2, other: 2 }, 'unknown page names are counted as "other"');
+  const st = await (await fetch(S.base + '/api/admin/stats', { headers: { Cookie: cookieOf(admin.r) } })).json();
+  assert.strictEqual(st.visits7, 4);
+  const client = await post(S.base, '/api/login', { email: 'client@demo.in', password: 'demo123' });
+  assert.strictEqual((await fetch(S.base + '/api/admin/visits', { headers: { Cookie: cookieOf(client.r) } })).status, 404);
+});
+
+check('static demo build (Vercel): address, contact and visit counting are filled in', async () => {
+  const out = fs.mkdtempSync(path.join(os.tmpdir(), 'hf-dist-'));
+  const r = spawnSync(process.execPath, [path.join(__dirname, '..', 'scripts', 'build-static.js'), out], {
+    env: Object.assign({}, process.env, { SITE_URL: 'https://demo.holdfast.test/', CONTACT_EMAIL: 'hello@holdfast.test', ANALYTICS: 'vercel' }), encoding: 'utf8'
+  });
+  assert.strictEqual(r.status, 0, r.stderr);
+  const read = (f) => fs.readFileSync(path.join(out, f), 'utf8');
+  for (const f of ['index.html', '404.html', 'privacy.html', 'terms.html', 'robots.txt', 'sitemap.xml']) assert(!/%[A-Z_]+%/.test(read(f)), f + ' has no unfilled markers');
+  assert(read('index.html').includes('content="https://demo.holdfast.test/og.png"') && read('index.html').includes('<meta name="hf-analytics" content="vercel">'));
+  assert(read('robots.txt').includes('Sitemap: https://demo.holdfast.test/sitemap.xml'));
+  assert(read('privacy.html').includes('<a href="mailto:hello@holdfast.test">hello@holdfast.test</a>'));
+  for (const f of ['core.js', 'ui.js', 'site.js', 'styles.css', 'og.png', 'favicon.ico']) assert(fs.existsSync(path.join(out, f)), f + ' is in the build');
+  const bad = spawnSync(process.execPath, [path.join(__dirname, '..', 'scripts', 'build-static.js'), out], { env: Object.assign({}, process.env, { SITE_URL: 'https://x.test', CONTACT_EMAIL: '"><script>alert(1)</script>@x.y' }), encoding: 'utf8' });
+  assert.strictEqual(bad.status, 0);
+  assert(!read('privacy.html').includes('<script>alert'), 'a hostile contact address is not written into the page');
+  fs.rmSync(out, { recursive: true, force: true });
+});
+
 check('data survives a restart', async (S) => {
   await S.stop(); S.stopped = true;
   const S2 = await (async () => {

@@ -72,7 +72,7 @@
   }
 
   function emptyStore() {
-    return { version: 2, users: {}, sessions: {}, contracts: {}, files: {}, notifications: [], txns: [], clock: { offsetMs: 0 }, seq: 0, reports: {}, tokens: {}, emailQueue: {}, oauthPending: {}, outbox: [] };
+    return { version: 2, users: {}, sessions: {}, contracts: {}, files: {}, notifications: [], txns: [], clock: { offsetMs: 0 }, seq: 0, reports: {}, tokens: {}, emailQueue: {}, oauthPending: {}, outbox: [], visits: {} };
   }
 
   // the most-used passwords (from public breach lists); anything on this list, or one of these plus a few digits, is refused
@@ -102,10 +102,10 @@
     var SESSION_IDLE = 30 * DAY, SESSION_MAX = 90 * DAY;
     var LOCK_AFTER = 5, LOCK_MS = 15 * 60 * 1000;
     var FREE_MAIL = ['gmail.com', 'googlemail.com', 'yahoo.com', 'yahoo.in', 'outlook.com', 'hotmail.com', 'live.com', 'icloud.com', 'proton.me', 'protonmail.com', 'rediffmail.com', 'aol.com', 'zoho.com', 'demo.in'];
-    ['reports', 'tokens', 'emailQueue', 'oauthPending'].forEach(function (k) { if (!store[k]) store[k] = {}; });
+    ['reports', 'tokens', 'emailQueue', 'oauthPending', 'visits'].forEach(function (k) { if (!store[k]) store[k] = {}; });
     // Lookups by id must never reach JavaScript's built-in object properties ("__proto__", "constructor"…),
     // so every collection is a plain dictionary with no prototype.
-    ['users', 'sessions', 'contracts', 'files', 'reports', 'tokens', 'emailQueue', 'oauthPending'].forEach(function (k) {
+    ['users', 'sessions', 'contracts', 'files', 'reports', 'tokens', 'emailQueue', 'oauthPending', 'visits'].forEach(function (k) {
       if (Object.getPrototypeOf(store[k]) !== null) Object.setPrototypeOf(store[k], null);
     });
     if (!store.outbox) store.outbox = [];
@@ -1217,6 +1217,25 @@
         clockOffsetDays: Math.round((store.clock.offsetMs || 0) / DAY * 10) / 10, flags: flags()
       };
     }
+    /* ---------------- anonymous visit counts ----------------
+       One number per page per day. Nothing about the visitor is stored: no IP address, cookie or ID.
+       The page name must be on the list below, so junk input can't fill the database. */
+    var VISIT_PAGES = ['home', 'login', 'signup', 'welcome', 'contracts', 'contract', 'new', 'wallet', 'profile', 'settings', 'person', 'admin', 'privacy', 'terms', '404', 'other'];
+    var VISIT_KEEP_DAYS = 90;
+    function dayKey(t) { return new Date(t).toISOString().slice(0, 10); }
+    function countVisit(page) {
+      page = VISIT_PAGES.indexOf(page) >= 0 ? page : 'other';
+      var day = dayKey(realNow());
+      var v = store.visits[day] || (store.visits[day] = { total: 0, pages: {} });
+      v.total++; v.pages[page] = (v.pages[page] || 0) + 1;
+      var oldest = dayKey(realNow() - VISIT_KEEP_DAYS * DAY);
+      Object.keys(store.visits).forEach(function (d) { if (d < oldest) delete store.visits[d]; });
+    }
+    function visitStats(days) {
+      var out = [], t = realNow();
+      for (var i = 0; i < days; i++) { var d = dayKey(t - i * DAY), v = store.visits[d]; out.push({ day: d, total: v ? v.total : 0, pages: v ? Object.assign({}, v.pages) : {} }); }
+      return out;
+    }
     function flags() { return { demo: DEMO, practiceMoney: PRACTICE, google: !!deps.googleEnabled, mail: deps.sendEmail ? 'smtp' : 'outbox', ai: !!deps.aiEnabled, maxFileMb: Math.round(maxFileBytes / 1048576 * 10) / 10 }; }
     function hasOpenObligations(u) {
       return Object.keys(store.contracts).some(function (k) {
@@ -1253,6 +1272,7 @@
 
         /* ----- public ----- */
         if (route('GET', 'health')) return ok(Object.assign({ app: 'holdfast', ok: true }, flags()));
+        if (route('POST', 'visit')) { countVisit(body.page); return ok({ ok: true }); }
         if (route('POST', 'google', 'exchange')) {
           var gp = pending(body.code);
           if (gp.kind === 'login') {
@@ -1501,9 +1521,11 @@
               freelancers: users.filter(function (x) { return x.role === 'freelancer' && !x.deleted; }).length, arbitrators: users.filter(function (x) { return x.role === 'arbitrator' && !x.deleted; }).length,
               frozen: users.filter(function (x) { return x.frozen; }).length, contracts: contracts.length, activeContracts: contracts.filter(function (c) { return OPEN.indexOf(c.status) >= 0; }).length,
               openDisputes: disputes, openReports: Object.keys(store.reports).filter(function (k) { return store.reports[k].status === 'open'; }).length,
-              escrowHeld: contracts.reduce(function (s, c) { return s + escrowHeld(c); }, 0)
+              escrowHeld: contracts.reduce(function (s, c) { return s + escrowHeld(c); }, 0),
+              visits7: visitStats(7).reduce(function (s, d) { return s + d.total; }, 0)
             });
           }
+          if (route('GET', 'admin', 'visits')) return ok({ days: visitStats(30), keptDays: VISIT_KEEP_DAYS });
           if (route('GET', 'admin', 'users')) {
             var aq = str(query.q, 100).toLowerCase();
             return ok({ users: users.filter(function (x) { return !x.deleted && (!aq || (x.name + ' ' + x.email).toLowerCase().indexOf(aq) >= 0); }).slice(0, 200).map(function (x) {

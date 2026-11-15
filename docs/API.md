@@ -22,6 +22,7 @@ All endpoints are under `/api` and use JSON. Errors come back as `{ "error": "me
 | POST | `/password/reset` | `token, password` | Signs out all devices |
 | GET | `/auth/google` | | Starts Google sign-in (not under `/api`) |
 | POST | `/google/exchange`, `/google/complete` | `code`, (`role`) | Used by the page after Google redirects back |
+| POST | `/visit` | `page` | Adds one to today's anonymous count for that page. Unknown page names count as `other`. Nothing about the visitor is stored |
 | GET | `/dev/mailbox` | | Demo mode only: your emails and the demo accounts' |
 
 ## Account
@@ -83,7 +84,7 @@ Actions: `accept` (`agree: true` required), `decline`, `fund`, `submit` (`milest
 
 ## Admin (accounts in `ADMIN_EMAILS`)
 
-`GET /admin/stats`, `GET /admin/users?q=`, `POST /admin/users/:id/freeze` (`reason`), `POST /admin/users/:id/unfreeze`, `GET /admin/reports`, `POST /admin/reports/:id/resolve` (`note`), `GET /admin/disputes`, `GET /admin/contracts/:id`.
+`GET /admin/stats`, `GET /admin/visits` (page visits per day for the last 30 days), `GET /admin/users?q=`, `POST /admin/users/:id/freeze` (`reason`), `POST /admin/users/:id/unfreeze`, `GET /admin/reports`, `POST /admin/reports/:id/resolve` (`note`), `GET /admin/disputes`, `GET /admin/contracts/:id`.
 
 ## Demo mode only
 

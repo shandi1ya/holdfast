@@ -33,5 +33,7 @@ services:
         sync: false
       - key: MAIL_FROM
         sync: false
+      - key: CONTACT_EMAIL     # shown in the footer, privacy policy and terms
+        sync: false
       # PUBLIC_URL defaults to the onrender.com address. Set it when you add your own domain.
       # Add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET under Environment to turn on Google sign-in.

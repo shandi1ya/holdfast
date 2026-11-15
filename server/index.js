@@ -9,6 +9,8 @@
  * - Sends email (verification, password reset, notifications) through any SMTP provider
  * - Sends live updates to open pages, makes PDF contract records, takes daily database backups
  * - Google sign-in, virus scanning and AI dispute summaries turn on when configured
+ * - Fills in each page's address for search engines and link previews, serves a "page not found" page,
+ *   and keeps anonymous visit counts for the admin console
  *
  * Every setting lives in a .env file — see .env.example and docs/DEPLOY.md.
  * Uses only what comes with Node.js 22+ — nothing to install.
@@ -26,6 +28,7 @@ const { createMailer } = require('./mailer.js');
 const { contractPdf } = require('./pdf.js');
 const { createLogger } = require('./logger.js');
 const ai = require('./ai.js');
+const site = require('./site.js');
 
 // Everything this program creates (database, uploads, backups, logs) is readable only by the account running it
 process.umask(0o077);
@@ -194,27 +197,50 @@ const AUTH_ROUTES = /^\/api\/(login|register|password|verify|auth|google)/;
 const MIME = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
   '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json', '.txt': 'text/plain; charset=utf-8',
+  '.xml': 'application/xml; charset=utf-8',
   '.webmanifest': 'application/manifest+json'
 };
 const staticCache = new Map();
+// Pages carry markers such as %SITE_URL%; they are filled in here (see server/site.js)
+const SITE = site.siteVars({ siteUrl: CFG.publicUrl, analytics: 'server', contactEmail: env.CONTACT_EMAIL });
+const SITE_TAG = crypto.createHash('sha256').update(JSON.stringify(SITE)).digest('hex').slice(0, 6);
+const NOT_FOUND_PAGE = path.join(PUBLIC_DIR, '404.html');
+function sendFile(req, res, file, st, status) {
+  const templated = site.TEMPLATED.test(file);
+  const etag = '"' + st.size.toString(36) + '-' + st.mtimeMs.toString(36) + (templated ? '-' + SITE_TAG : '') + '"';
+  if (status === 200 && req.headers['if-none-match'] === etag) { res.writeHead(304); return res.end(); }
+  let data = staticCache.get(file + etag);
+  if (!data) {
+    data = fs.readFileSync(file);
+    if (templated) data = Buffer.from(site.render(data.toString('utf8'), SITE));
+    staticCache.set(file + etag, data);
+  }
+  res.writeHead(status, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control': status === 200 ? 'no-cache' : 'no-store', ETag: etag, 'Content-Length': data.length });
+  res.end(req.method === 'HEAD' ? undefined : data);
+}
+function notFound(req, res) {
+  fs.stat(NOT_FOUND_PAGE, (err, st) => {
+    if (err || !st.isFile()) { res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end('Not found'); }
+    sendFile(req, res, NOT_FOUND_PAGE, st, 404);
+  });
+}
 function serveStatic(req, res) {
   let p;
   try { p = decodeURIComponent(req.url.split('?')[0]); } catch (e) { res.writeHead(400); return res.end('Bad request'); }
   if (p === '/') p = '/index.html';
+  // one address per page: /privacy.html moves to /privacy
+  if (/^\/[a-z0-9-]+\.html$/.test(p) && p !== '/index.html' && p !== '/404.html') { res.writeHead(301, { Location: p.slice(0, -5) }); return res.end(); }
   const file = path.normalize(path.join(PUBLIC_DIR, p));
   if (!file.startsWith(PUBLIC_DIR + path.sep)) { res.writeHead(403); return res.end('Forbidden'); }
-  fs.stat(file, (err, st) => {
-    if (err || !st.isFile()) {
-      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
-      return res.end('Not found');
-    }
-    const etag = '"' + st.size.toString(36) + '-' + st.mtimeMs.toString(36) + '"';
-    if (req.headers['if-none-match'] === etag) { res.writeHead(304); return res.end(); }
-    let data = staticCache.get(file + etag);
-    if (!data) { data = fs.readFileSync(file); staticCache.set(file + etag, data); }
-    res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache', ETag: etag, 'Content-Length': data.length });
-    res.end(req.method === 'HEAD' ? undefined : data);
-  });
+  // "/privacy" is the file privacy.html
+  const candidates = path.extname(file) ? [file] : [file, file + '.html'];
+  (function next(i) {
+    if (i >= candidates.length) return notFound(req, res);
+    fs.stat(candidates[i], (err, st) => {
+      if (err || !st.isFile()) return next(i + 1);
+      sendFile(req, res, candidates[i], st, candidates[i] === NOT_FOUND_PAGE ? 404 : 200);
+    });
+  })(0);
 }
 
 /* ---------- Google sign-in ---------- */
@@ -294,6 +320,7 @@ function handleApi(req, res, ctx) {
   if (!wait && req.method === 'POST' && url.pathname === '/api/files') wait = limited('up:' + ip, 60, 10 * 60000);
   if (!wait && req.method === 'POST' && /^\/api\/(account|reports)/.test(url.pathname)) wait = limited('acct:' + ip, 60, 10 * 60000);
   if (!wait && url.pathname === '/api/users/lookup') wait = limited('look:' + ip, 60, 10 * 60000);
+  if (!wait && url.pathname === '/api/visit') wait = limited('visit:' + ip, 120, 10 * 60000);
   if (wait) return sendJson(res, 429, { error: 'Too many requests. Please wait ' + wait + ' seconds and try again.' }, { 'Retry-After': String(wait) });
 
   if (url.pathname === '/api/healthz') return sendJson(res, 200, { ok: true, db: db.kind });

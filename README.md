@@ -47,6 +47,7 @@ Holdfast closes both gaps with rules that run on their own:
 | **Records** | A SHA-256 hash-chained activity log anyone can verify, PDF and JSON contract records |
 | **Live app** | Pages update on their own (server-sent events), messages with attachments and read receipts, in-app and email notifications |
 | **Operations** | SQLite with verified daily backups, upload checks and optional ClamAV scanning, rate limits, security headers, logs and alerts, admin console |
+| **Site basics** | A title and description for every page, link-preview image, icons, `robots.txt` and sitemap, a page-not-found page, privacy policy and terms, a cookie notice, and anonymous visit counts that need the visitor's OK |
 
 ## Run it locally
 
@@ -77,11 +78,12 @@ GitHub Actions runs both on every push and pull request.
 ```
 holdfast/
 ├── public/      frontend: index.html, ui.js, styles.css, and core.js (the rules engine,
-│                shared by the server and the in-browser demo)
+│                shared by the server and the in-browser demo); privacy, terms and
+│                page-not-found pages; icons, robots.txt and sitemap
 ├── server/      backend: index.js (HTTP server and API), database, Google sign-in,
 │                email, files, PDFs, logs, AI summary
 ├── tests/       five test suites, including attack tests
-├── scripts/     security check, and double-click launchers for Windows and macOS
+├── scripts/     security check, the static-demo build, and double-click launchers
 ├── deploy/      Render Blueprint and Dockerfile
 ├── docs/        setup, deployment, API reference, design notes, screenshots
 └── .github/     CI, issue templates, security policy, contributing guide
@@ -91,7 +93,7 @@ Everything runs on the Node.js standard library, so there are no dependencies to
 
 ## Deploy
 
-- **Show the project for free on Vercel.** The included `vercel.json` publishes the frontend, which runs the whole app in each visitor's browser in demo mode. Import the repo on vercel.com and click Deploy.
+- **Show the project for free on Vercel.** The included `vercel.json` builds and publishes the frontend, which runs the whole app in each visitor's browser in demo mode. Import the repo on vercel.com and click Deploy.
 - **Run the full version with the backend** on Render (Blueprint in `deploy/`), Railway, a Linux server or Docker. Demo mode switches itself off once the site has a real address.
 
 Both are explained step by step in [docs/DEPLOY.md](docs/DEPLOY.md).

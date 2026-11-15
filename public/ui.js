@@ -151,6 +151,72 @@
     $('#toasts').appendChild(t);
     setTimeout(function () { t.remove(); }, bad ? 6500 : 3800);
   }
+  /* ---------------- page title + description for each view ---------------- */
+  var DEFAULT_TITLE = 'Holdfast: milestone escrow for freelancers and clients';
+  var DEFAULT_DESC = 'Holdfast locks each milestone\'s payment in escrow before work starts and releases it when the work is approved, so neither freelancer nor client gets ghosted.';
+  var APP_DESC = 'Your Holdfast workspace: contracts, milestones, escrow and messages.';
+  function setMeta(title, desc) {
+    document.title = title ? title + ' | Holdfast' : DEFAULT_TITLE;
+    var m = $('meta[name="description"]');
+    if (m) m.setAttribute('content', desc || DEFAULT_DESC);
+  }
+  // anonymous visit counts (site.js decides whether the visitor allowed them)
+  function track(page) { try { if (window.HFSite) window.HFSite.track(page); } catch (e) { /* never break a page over this */ } }
+
+  /* ---------------- loading state for buttons ---------------- */
+  function busy(btn, on) {
+    if (!btn) return;
+    btn.disabled = !!on;
+    btn.classList.toggle('busy', !!on);
+    if (on) btn.setAttribute('aria-busy', 'true'); else btn.removeAttribute('aria-busy');
+  }
+
+  /* ---------------- form errors, shown on the field they belong to ---------------- */
+  var errSeq = 0;
+  function fieldError(input, msg) {
+    var f = input.closest('.field');
+    if (!f) return;
+    var e = $('.ferr', f);
+    if (!e) { e = document.createElement('div'); e.className = 'ferr'; e.id = 'ferr-' + (++errSeq); f.appendChild(e); }
+    e.innerHTML = ic('alert') + '<span>' + esc(msg) + '</span>';
+    f.classList.add('bad');
+    input.setAttribute('aria-invalid', 'true');
+    input.setAttribute('aria-describedby', e.id);
+    var clear = function () { clearFieldError(input); input.removeEventListener('input', clear); input.removeEventListener('change', clear); };
+    input.addEventListener('input', clear); input.addEventListener('change', clear);
+  }
+  function clearFieldError(input) {
+    var f = input.closest('.field');
+    if (!f) return;
+    var e = $('.ferr', f); if (e) e.remove();
+    f.classList.remove('bad');
+    input.removeAttribute('aria-invalid'); input.removeAttribute('aria-describedby');
+  }
+  function clearErrors(root) { $$('[aria-invalid]', root).forEach(clearFieldError); }
+  // checks: [[input, isValid, message], ...]. Marks every failing field, focuses the first, returns true when all pass.
+  function validate(root, checks) {
+    clearErrors(root);
+    var firstBad = null;
+    checks.forEach(function (c) {
+      if (!c[0] || c[0].getAttribute('aria-invalid')) return;
+      if (!c[1](c[0].value)) { fieldError(c[0], c[2]); if (!firstBad) firstBad = c[0]; }
+    });
+    if (firstBad) firstBad.focus();
+    return !firstBad;
+  }
+  var isEmail = function (v) { return /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(String(v).trim()); };
+  var filled = function (v) { return String(v).trim().length > 0; };
+  // The server explains what's wrong in words. When the message is about one field, show it there; otherwise in the box.
+  function showFormError(form, box, msg, fields) {
+    var m = String(msg || '');
+    var target = null;
+    if (fields.email && /already registered|valid email|that email/i.test(m)) target = fields.email;
+    else if (fields.password && /password/i.test(m) && !/email or password|wrong email/i.test(m)) target = fields.password;
+    else if (fields.name && /your name/i.test(m)) target = fields.name;
+    if (target) { fieldError(target, m); target.focus(); if (box) box.innerHTML = ''; }
+    else if (box) box.innerHTML = errBox(m);
+  }
+
   function fileToBase64(file) {
     return new Promise(function (resolve, reject) {
       var r = new FileReader();
@@ -176,14 +242,14 @@
         return modal({
           title: r.file.name,
           sub: Math.max(1, Math.round(r.file.size / 1024)) + ' KB. You have access. In the full version (npm start) this downloads.',
-          body: isImg ? '<img alt="" style="max-width:100%;border-radius:8px;border:1px solid var(--line)" src="data:' + esc(r.file.type) + ';base64,' + r.file.data + '">'
+          body: isImg ? '<img alt="Preview of ' + esc(r.file.name) + '" style="max-width:100%;border-radius:8px;border:1px solid var(--line)" src="data:' + esc(r.file.type) + ';base64,' + r.file.data + '">'
             : isText ? '<pre style="white-space:pre-wrap;font-size:13px;max-height:50vh;overflow:auto">' + esc(txt.slice(0, 20000)) + '</pre>'
               : '<p>The demo previews images and text files only.</p>'
         });
       }
       var raw = '/api/files/' + encodeURIComponent(id) + '/raw';
       if (/^image\/(png|jpeg|gif|webp)$/.test(r.file.type)) {
-        return modal({ title: r.file.name, sub: Math.max(1, Math.round(r.file.size / 1024)) + ' KB', body: '<img alt="" style="max-width:100%;border-radius:8px;border:1px solid var(--line)" src="' + raw + '?inline=1"><p style="margin:12px 0 0"><a class="btn sm" href="' + raw + '">' + ic('file') + 'Download</a></p>' });
+        return modal({ title: r.file.name, sub: Math.max(1, Math.round(r.file.size / 1024)) + ' KB', body: '<img alt="Preview of ' + esc(r.file.name) + '" style="max-width:100%;border-radius:8px;border:1px solid var(--line)" src="' + raw + '?inline=1"><p style="margin:12px 0 0"><a class="btn sm" href="' + raw + '">' + ic('file') + 'Download</a></p>' });
       }
       Api.download(raw);
     }).catch(function (e) { toast(e.message, true); });
@@ -276,14 +342,14 @@
     var form = $('form', root), ok = $('[data-ok]', root);
     form.addEventListener('submit', function (e) { e.preventDefault(); if (ok) ok.click(); });
     if (ok) ok.onclick = function () {
-      ok.disabled = true;
+      busy(ok, true);
       $('.merr', root).innerHTML = '';
       Promise.resolve().then(function () { return opts.onConfirm(form); }).then(function (msg) {
         close();
         if (msg) toast(msg);
       }).catch(function (e) {
-        ok.disabled = false;
-        $('.merr', root).innerHTML = '<div class="err">' + ic('alert') + '<span>' + esc(e.message) + '</span></div>';
+        busy(ok, false);
+        $('.merr', root).innerHTML = errBox(e.message);
       });
     };
     if (opts.onOpen) opts.onOpen(form);
@@ -316,6 +382,10 @@
 
   /* ---------------- state + routing ---------------- */
   var S = { me: null, filter: 'open', q: '', page: 1, open: {}, tab: {}, flash: null };
+  var SECTIONS = ['problem', 'how', 'protect', 'disputes', 'compare', 'faq'];   // parts of the home page
+  var APP_VIEWS = ['new', 'wallet', 'profile', 'settings', 'admin', 'welcome'];    // pages that need you to be logged in
+  var VIEW_TITLES = { home: 'Your contracts', contract: 'Contract', person: 'Profile', 'new': 'New contract', wallet: 'Wallet', profile: 'Your profile', settings: 'Settings', admin: 'Admin', welcome: 'Welcome', notfound: 'Page not found' };
+  function isAppRoute(h) { return APP_VIEWS.indexOf(h) >= 0 || /^(c|ac|u)-/.test(h); }
   function route() {
     var h = location.hash.replace(/^#\/?/, '');
     if (h.indexOf('g-') === 0) return finishGoogle(h.slice(2));
@@ -329,14 +399,25 @@
       history.replaceState(null, '', location.pathname + '#login');
       renderAuth('login'); return toast(why, true);
     }
-    if (!Api.token) { Live.stop(); return (h === 'login' || h === 'signup') ? renderAuth(h) : renderHome(); }
+    if (!Api.token) {
+      Live.stop();
+      if (h === 'login' || h === 'signup') return renderAuth(h);
+      // a link to a page inside the app: log in first, then carry on to it
+      if (isAppRoute(h)) { S.after = '#' + h; return renderAuth('login'); }
+      if (SECTIONS.indexOf(h) >= 0) { S.scrollTo = h; history.replaceState(null, '', location.pathname + location.search); return renderHome(); }
+      return h ? renderNotFound() : renderHome();
+    }
     if (h === 'login' || h === 'signup') { location.hash = ''; return; }
     window.onscroll = null;
     loadMe().then(function () {
       Live.start();
       var view = h.indexOf('c-') === 0 ? 'contract' : h.indexOf('ac-') === 0 ? 'admin' : h.indexOf('u-') === 0 ? 'person'
-        : ['new', 'wallet', 'profile', 'settings', 'admin'].indexOf(h) >= 0 ? h : 'home';
+        : APP_VIEWS.indexOf(h) >= 0 ? h : (!h || SECTIONS.indexOf(h) >= 0) ? 'home' : 'notfound';
       shell(view);
+      setMeta(VIEW_TITLES[view], APP_DESC);
+      track(view === 'home' ? 'contracts' : view === 'notfound' ? '404' : view);
+      if (view === 'welcome') return renderWelcome();
+      if (view === 'notfound') return renderNotFound(true);
       if (view === 'contract') return renderContract(h.slice(2));
       if (h.indexOf('ac-') === 0) return renderContract(h.slice(3), true);
       if (view === 'person') return renderPerson(h.slice(2));
@@ -348,7 +429,7 @@
       return renderDash();
     }).catch(function (e) {
       if (e.status === 401 || e.status === 403) { Api.setToken(null); Live.stop(); if (e.status === 403) toast(e.message, true); return renderHome(); }
-      $('#app').innerHTML = '<div class="content"><div class="err">' + esc(e.message) + '</div><p><button class="btn" data-retry>Try again</button></p></div>';
+      $('#app').innerHTML = '<div class="content"><div class="err" role="alert">' + ic('alert') + '<span>' + esc(e.message) + '</span></div><p><button class="btn" data-retry>Try again</button></p></div>';
       var rb = $('[data-retry]'); if (rb) rb.onclick = route;
     });
   }
@@ -389,7 +470,7 @@
       '<div class="me"><span class="av ' + u.role + '">' + initials(u.name) + '</span><div class="who"><b>' + esc(u.name) + '</b><span class="tiny muted">' + rs(u.wallet) + ' in wallet</span>' +
       '</div><button class="btn quiet sm" data-logout title="Log out" aria-label="Log out">' + ic('logout') + '</button>' +
       (isDemo ? '<select data-switch aria-label="Switch demo account">' + DEMO.map(function (d) { return '<option value="' + d[0] + '"' + (d[0] === u.email ? ' selected' : '') + '>' + d[1] + ', ' + d[2] + '</option>'; }).join('') + '</select>' : '') + '</div>' +
-      '</aside><main class="content"><div id="verifybar">' + verifyBar(u, flags) + '</div><div id="content"></div></main></div>';
+      '</aside><main class="content"><div id="verifybar">' + (view === 'welcome' ? '' : verifyBar(u, flags)) + '</div><div id="content"></div></main></div>';
     $$('[data-adv]').forEach(function (b) {
       b.onclick = function () {
         Api.call('POST', '/api/clock/advance', { days: Number(b.getAttribute('data-adv')) }).then(function () {
@@ -478,7 +559,12 @@
 
   function renderHome() {
     if (demoTimer) clearInterval(demoTimer);
+    setMeta(); track('home');
     var tick = ic('check');
+    // with demo accounts on, the quickest start is the demo; on a real launch it is signing up
+    var demo = !!Api.flags.demo;
+    var CTA1 = demo ? ['#login', 'Try the live demo'] : ['#signup', 'Create a free account'];
+    var CTA2 = demo ? ['#signup', 'Create an account'] : ['#login', 'Log in'];
     var STORIES = [
       { t: 'The advance disappears', segs: ['s-paid', 's-gone', 's-gone'], s: 'The client pays ₹20,000 up front. The work stops halfway. The freelancer stops replying, and the money is gone.',
         f: 'No advances. Money waits in escrow, and a freelancer who goes quiet on funded work loses their deposit to the client.' },
@@ -523,7 +609,7 @@
       // hero
       '<section class="hhero"><div class="hcopy"><h1>Freelance work where nobody gets ghosted.</h1>' +
       '<p class="lede">The money for each milestone is locked before work starts and released when the work is approved. Freelancers can\'t vanish with an advance. Clients can\'t vanish without paying.</p>' +
-      '<div class="cta-row"><a class="btn primary lg" href="#login">Try the live demo</a><a class="btn lg" href="#signup">Create an account</a></div>' +
+      '<div class="cta-row" id="herocta"><a class="btn primary lg" href="' + CTA1[0] + '">' + CTA1[1] + '</a><a class="btn lg" href="' + CTA2[0] + '">' + CTA2[1] + '</a></div>' +
       '<ul class="assure">' + ['No advance payments', 'Auto-release if the client goes silent', 'A deposit protects the client'].map(function (x) { return '<li>' + tick + x + '</li>'; }).join('') + '</ul></div>' +
       '<div class="hvisual" aria-label="Animated example of a Holdfast contract"><div class="appwin"><div class="appwin-top"><div><b>Portfolio website</b><span class="muted small">Riya hires Arjun</span></div><span class="money">₹55,000</span></div>' +
       '<div class="strip lg" id="hs">' + [['Design', 15000], ['Build', 30000], ['Launch', 10000]].map(function (x, i) {
@@ -566,10 +652,21 @@
         return '<details><summary>' + q[0] + ic('chev') + '</summary><p>' + q[1] + '</p></details>';
       }).join('') + '</div></section>' +
       // final cta
-      '<section class="finalcta"><div><h2>See it work in two minutes</h2><p>Log in as the client, then switch to the freelancer, and play a whole contract from both sides. Move the clock forward to watch the protections kick in.</p></div>' +
-      '<div class="cta-row"><a class="btn primary lg" href="#login">Try the live demo</a><a class="btn lg ghost-light" href="#signup">Create an account</a></div></section>' +
-      '</main>' + footer();
+      '<section class="finalcta" id="finalcta"><div>' + (demo
+        ? '<h2>See it work in two minutes</h2><p>Log in as the client, then switch to the freelancer, and play a whole contract from both sides. Move the clock forward to watch the protections kick in.</p>'
+        : '<h2>Start your first contract</h2><p>Create an account, invite the other side by email, and fund the first milestone when you are both ready.</p>') + '</div>' +
+      '<div class="cta-row"><a class="btn primary lg" href="' + CTA1[0] + '">' + CTA1[1] + '</a><a class="btn lg ghost-light" href="' + CTA2[0] + '">' + CTA2[1] + '</a></div></section>' +
+      '</main>' + footer() +
+      // phones: keep the main button in reach once the one at the top has scrolled away
+      '<div class="stickycta" id="stickycta" hidden><a class="btn primary lg block" href="' + CTA1[0] + '">' + CTA1[1] + '</a></div>';
     bindNavbar();
+    var navScroll = window.onscroll;
+    var sticky = function () {
+      var bar = $('#stickycta'), top = $('#herocta'), end = $('#finalcta');
+      if (!bar || !top || !end) return;
+      bar.hidden = !(top.getBoundingClientRect().bottom < 0 && end.getBoundingClientRect().top > window.innerHeight);
+    };
+    window.onscroll = function () { if (navScroll) navScroll(); sticky(); };
     if (S.scrollTo) { var el = document.getElementById(S.scrollTo); S.scrollTo = null; if (el) setTimeout(function () { el.scrollIntoView({ block: 'start' }); }, 30); }
     else window.scrollTo(0, 0);
     // the one orchestrated animation: a contract playing out in the strip
@@ -592,11 +689,17 @@
     var reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     if (reduce) { k = 3; show(); } else { show(); demoTimer = setInterval(function () { if (!$('#hs')) return clearInterval(demoTimer); show(); }, 2800); }
   }
+  // the address set by the site's owner (CONTACT_EMAIL); until there is one, the project's GitHub page
+  function contactLink() {
+    var em = (window.HFSite && window.HFSite.contactEmail) || '';
+    return em ? '<a href="mailto:' + esc(em) + '">' + esc(em) + '</a>' : '<a href="https://github.com/shandi1ya" rel="noopener">our GitHub page</a>';
+  }
   function footer() {
     return '<footer class="foot"><div class="foot-in"><div><a class="brand" href="#"><span class="mk">' + MARK + '</span>Holdfast</a>' +
       '<p class="small muted" style="margin-top:10px;max-width:40ch">Milestone escrow for freelancers and clients. A holdfast is a clamp that grips work firmly in place; we do the same with money.</p></div>' +
-      '<nav class="footlinks" aria-label="Footer"><button data-scroll="how">How it works</button><button data-scroll="protect">Protection</button><button data-scroll="disputes">Disputes</button><button data-scroll="faq">FAQ</button><a href="#login">Log in</a></nav></div>' +
-      '<div class="foot-note small muted">This is a working prototype. No real money moves. © 2026 Holdfast</div></footer>';
+      '<nav class="footlinks" aria-label="Footer"><button data-scroll="how">How it works</button><button data-scroll="protect">Protection</button><button data-scroll="disputes">Disputes</button><button data-scroll="faq">FAQ</button><a href="#login">Log in</a>' +
+      '<a href="/privacy">Privacy</a><a href="/terms">Terms</a><button data-cookieprefs>Cookie settings</button></nav></div>' +
+      '<div class="foot-note small muted">This is a working prototype. No real money moves. © 2026 Holdfast. Contact: ' + contactLink() + '</div></footer>';
   }
 
   var GLOGO = '<svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true"><path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34.1 6.1 29.3 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.3-.1-2.4-.4-3.5z"/><path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34.1 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-7.9l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C37 39.2 44 34 44 24c0-1.3-.1-2.4-.4-3.5z"/></svg>';
@@ -624,17 +727,22 @@
       }).join('') + '<button class="btn primary block" style="margin-top:12px">Create my account</button><div class="aerr" aria-live="assertive"></div></form>' +
       '<p class="tiny muted" style="margin:12px 0 0">You can use a different email later to have both a client and a freelancer account.</p></div></main>' + footer();
     bindNavbar();
+    setMeta('Finish creating your account', 'Choose how you will use Holdfast.');
     $('#gform').onsubmit = function (e) {
       e.preventDefault();
+      var gb = $('#gform .btn.primary'); busy(gb, true);
       Api.call('POST', '/api/google/complete', { code: code, role: $('input[name=role]:checked').value }).then(function (r) {
-        Api.setToken(r.token); toast('Account created'); go('#');
-      }).catch(function (er) { $('.aerr').innerHTML = '<div class="err">' + ic('alert') + '<span>' + esc(er.message) + '</span></div>'; });
+        Api.setToken(r.token); go('#welcome');
+      }).catch(function (er) { busy(gb, false); $('.aerr').innerHTML = errBox(er.message); });
     };
   }
 
   function renderAuth(which) {
     if (demoTimer) clearInterval(demoTimer);
     var mode = which === 'signup' ? 'register' : 'login';
+    if (mode === 'login') setMeta('Log in', 'Log in to Holdfast to see your contracts, fund milestones and release payments.');
+    else setMeta('Create your account', 'Create a free Holdfast account to hire freelancers or get paid for milestones, with the money held in escrow.');
+    track(mode === 'login' ? 'login' : 'signup');
     $('#app').innerHTML = navbar(which) + '<main class="authpage"><div class="authgrid">' +
       '<div class="authside"><h1>' + (mode === 'login' ? 'Welcome back' : 'Create your account') + '</h1>' +
       '<p class="lede">' + (mode === 'login' ? (Api.flags.demo ? 'Log in to see your contracts, or jump straight in with a demo account.' : 'Log in to see your contracts.') : 'Pick how you\'ll use Holdfast. You can create both a client and a freelancer account with different emails.') + '</p>' +
@@ -648,7 +756,7 @@
       '<div class="field"><label for="a-email">Email</label><input id="a-email" name="email" type="email" autocomplete="email"></div>' +
       '<div class="field"><label for="a-pw">Password</label><input id="a-pw" name="password" type="password" autocomplete="' + (mode === 'login' ? 'current-password' : 'new-password') + '">' +
       (mode === 'register' ? '<div class="help">At least 8 characters. Avoid common passwords.</div>' : '<div class="help"><a href="#forgot">Forgot your password?</a></div>') + '</div>' +
-      (mode === 'register' ? '<p class="tiny muted" style="margin:0 0 12px">By creating an account you agree to the terms of each contract you accept. Every agreement is recorded with a fingerprint of the exact terms.</p>' : '') +
+      (mode === 'register' ? '<p class="tiny muted" style="margin:0 0 12px">By creating an account you agree to the <a href="/terms">terms of use</a> and the <a href="/privacy">privacy policy</a>. Each contract you accept is recorded with a fingerprint of its exact terms.</p>' : '') +
       '<button class="btn primary block">' + (mode === 'login' ? 'Log in' : 'Create account') + '</button><div class="aerr" aria-live="assertive"></div></form>' +
       (Api.flags.demo ? '<div class="divider">or use a demo account</div><div class="roles">' +
       DEMO.filter(function (d) { return d[2] !== 'admin'; }).map(function (d) { return '<button data-demo="' + d[0] + '"><span class="av sm ' + d[2] + '">' + d[1][0] + '</span><span><b>' + d[1] + '</b>' + d[3] + '</span></button>'; }).join('') +
@@ -657,17 +765,71 @@
     window.scrollTo(0, 0);
     $('#authform').onsubmit = function (e) {
       e.preventDefault();
-      var f = e.target, body = { email: f.email.value, password: f.password.value };
-      if (mode === 'register') { body.name = f.name.value; body.role = f.role.value; }
-      var btn = $('#authform .btn.primary'); btn.disabled = true;
-      Api.call('POST', '/api/' + mode, body).then(function (r) { Api.setToken(r.token); if (r.verifyEmailSent) toast('Account created. Check your email for a link to confirm it.'); go('#'); })
-        .catch(function (er) { btn.disabled = false; throw er; })
-        .catch(function (er) { $('.aerr').innerHTML = '<div class="err">' + ic('alert') + '<span>' + esc(er.message) + '</span></div>'; });
+      var f = e.target, body = { email: f.email.value.trim(), password: f.password.value };
+      if (mode === 'register') { body.name = f.name.value.trim(); body.role = f.role.value; }
+      $('.aerr').innerHTML = '';
+      var checks = [[f.email, isEmail, 'Enter your email address, like name@example.com']];
+      if (mode === 'register') {
+        checks.unshift([f.name, filled, 'Enter your name']);
+        checks.push([f.password, function (v) { return v.length >= 8; }, 'Use at least 8 characters']);
+      } else checks.push([f.password, function (v) { return v.length > 0; }, 'Enter your password']);
+      if (!validate(f, checks)) return;
+      var btn = $('#authform .btn.primary'); busy(btn, true);
+      Api.call('POST', '/api/' + mode, body).then(function (r) {
+        Api.setToken(r.token);
+        var to = mode === 'register' ? '#welcome' : (S.after || '#');
+        S.after = null;
+        go(to);
+      }).catch(function (er) {
+        busy(btn, false);
+        showFormError(f, $('.aerr'), er.message, { email: f.email, password: f.password, name: f.name });
+      });
     };
     $$('[data-demo]').forEach(function (b) {
-      b.onclick = function () { loginAs(b.getAttribute('data-demo'), 'demo123').then(function () { go('#'); }).catch(function (er) { toast(er.message, true); }); };
+      b.onclick = function () {
+        busy(b, true);
+        loginAs(b.getAttribute('data-demo'), 'demo123').then(function () { var to = S.after || '#'; S.after = null; go(to); }).catch(function (er) { busy(b, false); toast(er.message, true); });
+      };
     });
     var first = $('#a-name') || $('#a-email'); if (first) first.focus({ preventScroll: true });
+  }
+
+  /* ---------------- page not found ---------------- */
+  function renderNotFound(inApp) {
+    var inner = '<div class="notfound' + (inApp ? ' in-app' : '') + '">' +
+      '<div class="strip md broken nf-strip" aria-hidden="true"><div class="seg s-paid" style="flex:4"></div><div class="seg s-gone" style="flex:0.6"></div><div class="seg s-gone" style="flex:4"></div></div>' +
+      '<h1>This page isn\'t here</h1><p class="lede">The link may be old, or the address may have a typo. Nothing is wrong with your account or your contracts.</p>' +
+      '<div class="cta-row"><a class="btn primary lg" href="#">' + (inApp ? 'Go to my contracts' : 'Go to the home page') + '</a>' + (inApp ? '' : '<a class="btn lg" href="#login">Log in</a>') + '</div></div>';
+    if (inApp) { $('#content').innerHTML = inner; return; }
+    if (demoTimer) clearInterval(demoTimer);
+    setMeta('Page not found', 'The page you were looking for is not on Holdfast.'); track('404');
+    $('#app').innerHTML = navbar('home') + '<main>' + inner + '</main>' + footer();
+    bindNavbar(); window.scrollTo(0, 0);
+  }
+
+  /* ---------------- thank-you page, shown once after signing up ---------------- */
+  function renderWelcome() {
+    var u = S.me.user, flags = S.me.flags || Api.flags, target = u.pendingEmail || u.email;
+    var steps = {
+      client: ['Add practice money to your wallet, so you can fund a milestone.', 'Create a contract: split the project into milestones and invite your freelancer by email.', 'Fund the first milestone once they accept. Work starts when the money is locked.'],
+      freelancer: ['Ask your client to invite <b>' + esc(u.email) + '</b>. The contract then appears in your list.', 'Read the milestones and the protection terms, then accept.', 'Start work only when a milestone shows as funded.'],
+      arbitrator: ['Juries are picked at random. You\'ll get a notification when a dispute needs you.', 'Read the evidence from both sides, then vote on a fair split within 7 days.', 'Step aside if you know either side.']
+    }[u.role] || ['Open the admin console to see reports, disputes and accounts.'];
+    if (u.role === 'client' && u.wallet > 0) steps.shift();   // the wallet already has practice money
+    if (!u.emailVerified) steps.unshift('Open the link we emailed you to confirm your address.');
+    var main = u.role === 'client' ? ['#new', 'Create your first contract'] : S.me.isAdmin ? ['#admin', 'Open the admin console'] : ['#', 'Go to my contracts'];
+    $('#content').innerHTML = '<div class="welcome"><span class="wl-ic">' + ic('check') + '</span>' +
+      '<h1>Thanks for signing up, ' + esc(first(u.name)) + '</h1>' +
+      '<p class="lede">Your account is ready. Here is how to get going.</p>' +
+      (u.emailVerified ? '' : '<div class="banner-line vault verify">' + ic('mail') + '<span>We sent a confirmation link to <b>' + esc(target) + '</b>. You need to open it before you can create or accept contracts.</span>' +
+        '<span class="row" style="gap:8px">' + (flags.mail === 'outbox' && flags.demo ? '<a class="btn sm" href="#outbox">Open demo mailbox</a>' : '') + '<button class="btn sm quiet" data-resend>Resend link</button></span></div>') +
+      '<h2>What to do next</h2><ol class="wl-steps">' + steps.map(function (x) { return '<li>' + x + '</li>'; }).join('') + '</ol>' +
+      '<div class="cta-row"><a class="btn primary lg" href="' + main[0] + '">' + main[1] + '</a>' + (main[0] === '#' ? '' : '<a class="btn lg" href="#">Go to my contracts</a>') + '</div></div>';
+    var rv = $('#content [data-resend]');
+    if (rv) rv.onclick = function () {
+      busy(rv, true);
+      Api.call('POST', '/api/verify/resend').then(function () { busy(rv, false); toast('Verification email sent to ' + target); }).catch(function (e) { busy(rv, false); toast(e.message, true); });
+    };
   }
 
   /* ---------------- next steps: what's waiting, and the one button for it ---------------- */
@@ -790,9 +952,23 @@
     ];
     var saved = { title: '', desc: '', email: '' };
     function total() { return ms.reduce(function (s, m) { return s + (Number(m.amount) || 0); }, 0); }
-    function draw() {
+    function summaryHtml() {
       var tot = total();
       var preview = { milestones: ms.map(function (m, i) { return { id: 'p' + i, title: m.title || 'Milestone ' + (i + 1), amount: Number(m.amount) || 1, status: i === 0 ? 'funded' : 'unfunded' }; }) };
+      return strip(preview, 'md') +
+        '<div style="margin-top:14px">' + ms.map(function (m, i) { return '<div class="sumline"><span>' + esc(m.title || 'Milestone ' + (i + 1)) + '</span><span class="num">' + rs(m.amount) + '</span></div>'; }).join('') +
+        '<div class="sumline total"><span>Total</span><span class="money" style="font-size:20px">' + rs(tot) + '</span></div>' +
+        '<div class="sumline"><span class="muted">You fund first</span><span class="num">' + rs(ms[0] ? ms[0].amount : 0) + '</span></div>' +
+        '<div class="sumline"><span class="muted">Freelancer deposit</span><span class="num">' + rs(Math.round(tot * terms.stakePct / 100)) + '</span></div></div>';
+    }
+    // after a value changes: update the summary and the plain-words explanation of each term, leaving the form in place
+    function refresh() {
+      var tot = total(), sum = $('#f-sum');
+      if (sum) sum.innerHTML = summaryHtml();
+      TERMS.forEach(function (t) { var h = $('[data-termhelp="' + t[0] + '"]'); if (h) h.textContent = t[5](terms[t[0]], tot); });
+    }
+    function draw() {
+      var tot = total();
       $('#content').innerHTML = '<div class="crumbs"><a href="#">Contracts</a> / New</div><h1>New contract</h1>' +
         '<p class="muted" style="margin:8px 0 0;max-width:62ch">You fund one milestone at a time. Each payment is locked in escrow before work starts and released when you approve the work.</p>' +
         '<div class="builder"><div>' +
@@ -804,23 +980,19 @@
         ms.map(function (m, i) {
           return '<div class="mb" data-i="' + i + '"><div class="row between" style="margin-bottom:12px"><h3>Milestone ' + (i + 1) + '</h3>' +
             (ms.length > 1 ? '<button class="btn quiet sm" data-del="' + i + '">Remove</button>' : '') + '</div>' +
-            '<div class="mb-grid"><div class="field wide"><label>Title</label><input data-k="title" value="' + esc(m.title) + '"></div>' +
-            '<div class="field"><label>Amount</label><div class="unit"><input data-k="amount" type="number" min="1" value="' + esc(m.amount) + '" inputmode="numeric"><span>₹</span></div></div>' +
-            '<div class="field"><label>Due in</label><div class="unit"><input data-k="dueDays" type="number" min="1" value="' + esc(m.dueDays) + '"><span>days</span></div></div>' +
-            '<div class="field"><label>Revisions</label><input data-k="revisionsAllowed" type="number" min="0" max="10" value="' + esc(m.revisionsAllowed) + '"></div></div>' +
-            '<div class="field" style="margin:14px 0 0"><label>Done when…</label><textarea data-k="checklist" placeholder="One item per line">' + esc(m.checklist) + '</textarea>' +
+            '<div class="mb-grid"><div class="field wide"><label for="m' + i + '-title">Title</label><input id="m' + i + '-title" data-k="title" value="' + esc(m.title) + '"></div>' +
+            '<div class="field"><label for="m' + i + '-amount">Amount</label><div class="unit"><input id="m' + i + '-amount" data-k="amount" type="number" min="1" value="' + esc(m.amount) + '" inputmode="numeric"><span>₹</span></div></div>' +
+            '<div class="field"><label for="m' + i + '-due">Due in</label><div class="unit"><input id="m' + i + '-due" data-k="dueDays" type="number" min="1" value="' + esc(m.dueDays) + '"><span>days</span></div></div>' +
+            '<div class="field"><label for="m' + i + '-rev">Revisions</label><input id="m' + i + '-rev" data-k="revisionsAllowed" type="number" min="0" max="10" value="' + esc(m.revisionsAllowed) + '"></div></div>' +
+            '<div class="field" style="margin:14px 0 0"><label for="m' + i + '-check">Done when…</label><textarea id="m' + i + '-check" data-k="checklist" placeholder="One item per line">' + esc(m.checklist) + '</textarea>' +
             '<div class="help">One item per line. You\'ll judge the work against this list, and so will anyone settling a dispute.</div></div></div>';
         }).join('') +
         '<button class="btn" data-add>' + ic('plus') + 'Add milestone</button>' +
         '<div class="step-h"><span class="n">3</span><h2>Protection terms</h2></div><div class="panel">' +
         TERMS.map(function (t) {
-          return '<div class="term"><div><b>' + t[1] + '</b><div class="help">' + t[5](terms[t[0]], tot) + '</div></div><div class="unit"><input aria-label="' + t[1] + '" data-term="' + t[0] + '" type="number" min="' + t[3] + '" max="' + t[4] + '" value="' + terms[t[0]] + '"><span>' + t[2] + '</span></div></div>';
+          return '<div class="term"><div><b>' + t[1] + '</b><div class="help" data-termhelp="' + t[0] + '">' + esc(t[5](terms[t[0]], tot)) + '</div></div><div class="unit"><input aria-label="' + t[1] + '" data-term="' + t[0] + '" type="number" min="' + t[3] + '" max="' + t[4] + '" value="' + terms[t[0]] + '"><span>' + t[2] + '</span></div></div>';
         }).join('') + '</div></div>' +
-        '<div class="sticky"><div class="panel"><h3 style="margin-bottom:12px">Summary</h3>' + strip(preview, 'md') +
-        '<div style="margin-top:14px">' + ms.map(function (m, i) { return '<div class="sumline"><span>' + esc(m.title || 'Milestone ' + (i + 1)) + '</span><span class="num">' + rs(m.amount) + '</span></div>'; }).join('') +
-        '<div class="sumline total"><span>Total</span><span class="money" style="font-size:20px">' + rs(tot) + '</span></div>' +
-        '<div class="sumline"><span class="muted">You fund first</span><span class="num">' + rs(ms[0] ? ms[0].amount : 0) + '</span></div>' +
-        '<div class="sumline"><span class="muted">Freelancer deposit</span><span class="num">' + rs(Math.round(tot * terms.stakePct / 100)) + '</span></div></div>' +
+        '<div class="sticky"><div class="panel"><h3 style="margin-bottom:12px">Summary</h3><div id="f-sum" aria-live="polite">' + summaryHtml() + '</div>' +
         '<p class="help" style="margin:10px 0 14px">Your wallet has ' + rs(S.me.user.wallet) + '. Nothing is charged until the freelancer accepts and you fund milestone 1.</p>' +
         '<button class="btn primary block" data-create>Send invitation</button><div id="f-err" aria-live="assertive"></div></div></div></div>';
       bind();
@@ -835,19 +1007,28 @@
       $('#f-title').value = saved.title; $('#f-desc').value = saved.desc; $('#f-email').value = saved.email;
       if (saved.email) lookup();
       $$('[data-k], [data-term]').forEach(function (inp) {
-        inp.addEventListener('change', function () { var y = window.scrollY; capture(); draw(); window.scrollTo(0, y); });
+        inp.addEventListener('change', function () { capture(); refresh(); });
       });
       $('#f-email').addEventListener('blur', lookup);
       $('[data-add]').onclick = function () { capture(); ms.push({ title: '', amount: 10000, dueDays: 7, revisionsAllowed: 2, checklist: '' }); draw(); var last = $$('.mb'); last[last.length - 1].querySelector('input').focus(); };
       $$('[data-del]').forEach(function (b) { b.onclick = function () { capture(); ms.splice(Number(b.getAttribute('data-del')), 1); draw(); }; });
       $('[data-create]').onclick = function () {
         capture();
+        $('#f-err').innerHTML = '';
+        var checks = [[$('#f-title'), filled, 'Give the project a title'], [$('#f-email'), isEmail, 'Enter the freelancer\'s email address']];
+        $$('.mb').forEach(function (el) {
+          checks.push([$('[data-k="title"]', el), filled, 'Name this milestone']);
+          checks.push([$('[data-k="amount"]', el), function (v) { return Number(v) >= 1; }, 'Enter an amount of ₹1 or more']);
+          checks.push([$('[data-k="dueDays"]', el), function (v) { return Number(v) >= 1; }, 'Enter 1 day or more']);
+        });
+        if (!validate($('#content'), checks)) { $('#f-err').innerHTML = errBox('Some details are missing. They are marked above.'); return; }
+        var createBtn = $('[data-create]'); busy(createBtn, true);
         var body = {
           title: saved.title, description: saved.desc, freelancerEmail: saved.email, terms: terms,
           milestones: ms.map(function (m) { return { title: m.title, amount: Number(m.amount), dueDays: Number(m.dueDays), revisionsAllowed: Number(m.revisionsAllowed), checklist: String(m.checklist).split('\n') }; })
         };
         Api.call('POST', '/api/contracts', body).then(function (r) { toast('Invitation sent'); go('#c-' + r.contract.id); })
-          .catch(function (e) { $('#f-err').innerHTML = '<div class="err">' + ic('alert') + '<span>' + esc(e.message) + '</span></div>'; });
+          .catch(function (e) { busy(createBtn, false); $('#f-err').innerHTML = errBox(e.message); });
       };
     }
     function lookup() {
@@ -889,6 +1070,7 @@
 
   function drawContract(c) {
     var r = c.myRole;
+    setMeta(c.title, APP_DESC);
     if (!S.open[c.id]) S.open[c.id] = defaultOpen(c);
     var steps = nextSteps(c), main = steps.filter(function (s) { return s.mine; })[0];
     var others = steps.filter(function (s) { return s !== (main || steps[0]); });
@@ -1175,10 +1357,10 @@
       mf.onsubmit = function (e) {
         e.preventDefault();
         if (!mf.text.value.trim() && !(mf.file.files && mf.file.files[0])) return;
-        var btn = $('button.primary', mf); btn.disabled = true;
+        var btn = $('button.primary', mf); busy(btn, true);
         uploadInput(mf.file).then(function (fid) { return doAction(c, { action: 'message', text: mf.text.value, fileId: fid }); })
           .then(function () { var i = $('#msgtext'); if (i) i.focus(); var box = $('.msgs'); if (box) box.scrollTop = box.scrollHeight; })
-          .catch(function (er) { btn.disabled = false; toast(er.message, true); });
+          .catch(function (er) { busy(btn, false); toast(er.message, true); });
       };
     }
     // tell the other side you've seen their latest message
@@ -1513,10 +1695,11 @@
     $('#app').innerHTML = navbar('auth') + '<main class="authpage"><div class="auth" style="max-width:480px;margin:0 auto">' + inner + '</div></main>' + footer();
     bindNavbar(); window.scrollTo(0, 0);
   }
-  function errBox(msg) { return '<div class="err">' + ic('alert') + '<span>' + esc(msg) + '</span></div>'; }
+  function errBox(msg) { return '<div class="err" role="alert">' + ic('alert') + '<span>' + esc(msg) + '</span></div>'; }
   function finishVerify(t) {
     history.replaceState(null, '', location.pathname + '#');
-    plainPage('<h1 style="font-size:28px">Confirming your email…</h1>');
+    setMeta('Confirm your email', 'Confirming your email address for Holdfast.');
+    plainPage('<h1 style="font-size:28px" role="status">Confirming your email…</h1>');
     Api.call('POST', '/api/verify', { token: t }).then(function (r) {
       plainPage('<h1 style="font-size:28px">' + ic('check') + ' Email confirmed</h1><p class="muted">' + esc(r.email) + ' is confirmed. You can create and accept contracts now.</p><a class="btn primary block" href="#' + (Api.token ? '' : 'login') + '">' + (Api.token ? 'Go to my contracts' : 'Log in') + '</a>');
     }).catch(function (e) {
@@ -1527,29 +1710,35 @@
     plainPage('<h1 style="font-size:28px">Reset your password</h1><p class="muted">Enter your account\'s email. If it\'s registered, we\'ll send a link that works for 1 hour.</p>' +
       '<form id="fgform" novalidate><div class="field"><label for="fg-email">Email</label><input id="fg-email" name="email" type="email" autocomplete="email"></div><button class="btn primary block">Send reset link</button><div class="aerr" aria-live="assertive"></div></form>' +
       '<p class="small" style="margin-top:14px"><a href="#login">Back to log in</a></p>');
+    setMeta('Reset your password', 'Get a link by email to choose a new Holdfast password.');
     $('#fg-email').focus();
     $('#fgform').onsubmit = function (e) {
       e.preventDefault();
       var em = e.target.email.value.trim();
-      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(em)) { $('.aerr').innerHTML = errBox('Enter a valid email'); return; }
+      $('.aerr').innerHTML = '';
+      if (!validate(e.target, [[e.target.email, isEmail, 'Enter your email address, like name@example.com']])) return;
+      var fb = $('#fgform .btn.primary'); busy(fb, true);
       Api.call('POST', '/api/password/forgot', { email: em }).then(function () {
         plainPage('<h1 style="font-size:28px">' + ic('mail') + ' Check your email</h1><p class="muted">If ' + esc(em) + ' has a Holdfast account, a reset link is on its way. It works for 1 hour.</p>' +
           (Api.flags.demo && Api.flags.mail === 'outbox' ? '<a class="btn primary block" href="#outbox">Open the demo mailbox</a>' : '') + '<p class="small" style="margin-top:14px"><a href="#login">Back to log in</a></p>');
-      }).catch(function (er) { $('.aerr').innerHTML = errBox(er.message); });
+      }).catch(function (er) { busy(fb, false); $('.aerr').innerHTML = errBox(er.message); });
     };
   }
   function renderReset(t) {
     plainPage('<h1 style="font-size:28px">Choose a new password</h1><p class="muted">You\'ll be signed out on every device, then you can log in with the new password.</p>' +
       '<form id="rsform" novalidate><div class="field"><label for="rs-pw">New password</label><input id="rs-pw" name="password" type="password" autocomplete="new-password"><div class="help">At least 8 characters. Avoid common passwords.</div></div>' +
       '<div class="field"><label for="rs-pw2">Type it again</label><input id="rs-pw2" name="password2" type="password" autocomplete="new-password"></div><button class="btn primary block">Save new password</button><div class="aerr" aria-live="assertive"></div></form>');
+    setMeta('Choose a new password', 'Set a new password for your Holdfast account.');
     $('#rs-pw').focus();
     $('#rsform').onsubmit = function (e) {
       e.preventDefault();
       var f = e.target;
-      if (f.password.value !== f.password2.value) { $('.aerr').innerHTML = errBox('The two passwords don\'t match'); return; }
+      $('.aerr').innerHTML = '';
+      if (!validate(f, [[f.password, function (v) { return v.length >= 8; }, 'Use at least 8 characters'], [f.password2, function (v) { return v === f.password.value; }, 'The two passwords don\'t match']])) return;
+      var rb = $('#rsform .btn.primary'); busy(rb, true);
       Api.call('POST', '/api/password/reset', { token: t, password: f.password.value }).then(function () {
         Api.setToken(null); history.replaceState(null, '', location.pathname + '#login'); renderAuth('login'); toast('Password changed. Log in with your new password.');
-      }).catch(function (er) { $('.aerr').innerHTML = errBox(er.message); });
+      }).catch(function (er) { busy(rb, false); showFormError(f, $('.aerr'), er.message, { password: f.password }); });
     };
   }
   function linkify(text) {
@@ -1557,6 +1746,7 @@
   }
   function renderOutbox() {
     if (!Api.flags.demo) { go('#'); return; }
+    setMeta('Demo mailbox', 'Emails sent by the Holdfast demo appear here instead of being delivered.');
     plainPage('<h1 style="font-size:28px">Demo mailbox</h1><p class="muted">In demo mode, emails aren\'t sent. They appear here instead, so you can click the links.</p><div id="mbox"><div class="skel" style="height:80px"></div></div>');
     $('.auth').style.maxWidth = '720px';
     Api.call('GET', '/api/dev/mailbox').then(function (r) {
@@ -1597,9 +1787,11 @@
         }).join('') + '</div>' + (sessions.length > 1 ? '<button class="btn sm" data-others>Sign out everywhere else</button>' : '') + '</section>' +
         '<section class="panel"><h2>Blocked people</h2>' + (blocked.length ? blocked.map(function (b) { return '<div class="sess"><b>' + esc(b.name) + '</b><button class="btn sm quiet" data-unblock="' + b.id + '" data-name="' + esc(b.name) + '">Unblock</button></div>'; }).join('') : '<p class="small muted" style="margin:0">Nobody. You can block someone from a contract page or their profile.</p>') + '</section>' +
         '<section class="panel"><h2>Your data</h2><p class="small muted" style="margin-top:0">Download everything Holdfast holds about you: your account, contracts, payments, notifications and reviews.</p><button class="btn" data-mydata>' + ic('download') + 'Download my data</button></section>' +
+        '<section class="panel"><h2>Privacy and cookies</h2><p class="small muted" style="margin-top:0">Read what Holdfast keeps about you and the rules for using it, or change your answer to the cookie notice.</p>' +
+        '<div class="row" style="gap:8px"><a class="btn" href="/privacy">Privacy policy</a><a class="btn" href="/terms">Terms of use</a><button class="btn" data-cookieprefs>Cookie settings</button></div></section>' +
         '<section class="panel dangerzone"><h2>Delete account</h2><p class="small muted" style="margin-top:0">Your name and email are removed. Contract records stay for the other side, so they can prove what happened. You need to finish or cancel open contracts first.</p><button class="btn danger" data-delete>Delete my account</button></section>' +
         '</div>';
-      function form(id, fn) { var f = $(id); if (f) f.onsubmit = function (e) { e.preventDefault(); var b = $('button', f); if (b) b.disabled = true; Promise.resolve(fn(f)).then(function (msg) { if (msg) toast(msg); return loadMe().then(function () { shell('settings'); renderSettings(); }); }).catch(function (er) { if (b) b.disabled = false; toast(er.message, true); }); }; }
+      function form(id, fn) { var f = $(id); if (f) f.onsubmit = function (e) { e.preventDefault(); var b = $('button', f); busy(b, true); Promise.resolve(fn(f)).then(function (msg) { if (msg) toast(msg); return loadMe().then(function () { shell('settings'); renderSettings(); }); }).catch(function (er) { busy(b, false); toast(er.message, true); }); }; }
       form('#st-name', function (f) { return Api.call('POST', '/api/account/profile', { name: f.name.value }).then(function () { return 'Name saved'; }); });
       form('#st-email', function (f) { return Api.call('POST', '/api/account/email', { email: f.email.value, password: f.password.value }).then(function () { return 'Check ' + f.email.value + ' for a confirmation link'; }); });
       form('#st-pw', function (f) { return Api.call('POST', '/api/account/password', { current: f.current ? f.current.value : '', password: f.password.value }).then(function () { return 'Password saved. Other devices were signed out.'; }); });
@@ -1631,6 +1823,7 @@
     skeleton();
     Api.call('GET', '/api/users/' + id).then(function (r) {
       var p = r.user, mine = p.id === S.me.user.id, rv = p.reviews || [];
+      setMeta(p.name, APP_DESC);
       $('#content').innerHTML = '<div class="crumbs"><a href="#">Contracts</a> / ' + esc(p.name) + '</div>' +
         '<div class="prof-head"><span class="av lg ' + p.role + '">' + initials(p.name) + '</span><div><h1>' + esc(p.name) + '</h1>' +
         '<div class="row" style="gap:8px;margin-top:6px"><span class="chip vault">' + esc(p.role[0].toUpperCase() + p.role.slice(1)) + '</span>' + trust(p) +
@@ -1663,13 +1856,23 @@
             '<div class="tiny muted">' + esc(x.email) + ', joined ' + fmtDay(x.createdAt) + (x.frozen ? '. Reason: ' + esc(x.frozen.reason) : '') + '</div></div><div class="row" style="gap:6px"><a class="btn sm quiet" href="#u-' + x.id + '">Profile</a>' +
             (x.id === S.me.user.id ? '' : x.frozen ? '<button class="btn sm" data-unfreeze="' + x.id + '">Lift suspension</button>' : '<button class="btn sm quiet" data-freeze="' + x.id + '" data-name="' + esc(x.name) + '">Suspend</button>') + '</div></div>';
         }).join('');
+      if (tab === 'visits') {
+        var most = Math.max.apply(null, d.days.map(function (x) { return x.total; }).concat([1]));
+        var total30 = d.days.reduce(function (n, x) { return n + x.total; }, 0);
+        body = '<p class="small muted" style="margin-top:0">' + (Api.mode === 'local' ? 'The browser demo doesn\'t count visits. The full version counts them here.'
+          : 'Page visits from people who chose "Allow" on the cookie notice. Nothing about the visitor is stored, only the page and the day. Counts are kept for ' + d.keptDays + ' days, and each day runs on UTC time.') + '</p>' +
+          (total30 ? '<table class="vtable"><caption class="sr">Visits per day, last 30 days</caption><thead><tr><th scope="col">Day</th><th scope="col">Visits</th><th scope="col">Most opened</th></tr></thead><tbody>' + d.days.map(function (x) {
+            var top = Object.keys(x.pages).sort(function (a, b) { return x.pages[b] - x.pages[a]; }).slice(0, 3).map(function (k) { return esc(k) + ' ' + x.pages[k]; }).join(', ');
+            return '<tr><th scope="row">' + fmtDay(Date.parse(x.day + 'T12:00:00Z')) + '</th><td>' + (x.total ? '<span class="vbar" style="width:' + Math.round(x.total / most * 120) + 'px"></span>' : '') + x.total + '</td><td class="muted">' + (top || 'None') + '</td></tr>';
+          }).join('') + '</tbody></table>' : '<p class="muted">No visits counted in the last 30 days.</p>');
+      }
       if (tab === 'disputes') body = d.disputes.length ? d.disputes.map(function (x) {
         return '<div class="arow"><div><b>' + esc(x.contractTitle) + '</b>, ' + esc(x.milestone) + ' <span class="money">' + rs(x.amount) + '</span> <span class="chip ' + (x.stage === 'resolved' ? 'paid' : 'danger') + '">' + x.stage + '</span>' +
           '<div class="small">"' + esc(x.reason) + '"</div><div class="tiny muted">' + esc(x.client) + ' and ' + esc(x.freelancer) + ', opened ' + fmtDate(x.openedAt) + (x.stage === 'jury' ? ', jury: ' + esc(x.jurors.join(', ') || 'waiting for arbitrators') + ', ' + x.votes + ' votes' : '') + (x.outcome ? ', settled at ' + x.outcome.freelancerPct + '% to the freelancer' : '') + '</div></div>' +
           '<a class="btn sm quiet" href="#ac-' + x.contractId + '">Open</a></div>';
       }).join('') : '<p class="muted">No disputes.</p>';
-      $('#content').innerHTML = '<h1>Admin</h1><div class="summary">' + [['People', st.users], ['Contracts running', st.activeContracts], ['In escrow', rs(st.escrowHeld)], ['Open disputes', st.openDisputes], ['Open reports', st.openReports], ['Suspended', st.frozen]].map(function (x) { return '<div><div class="k">' + x[0] + '</div><div class="v">' + x[1] + '</div></div>'; }).join('') + '</div>' +
-        '<div class="panel" style="margin-top:24px"><div class="tabs" role="tablist">' + [['reports', 'Reports'], ['disputes', 'Disputes'], ['users', 'People']].map(function (t) { return '<button role="tab" aria-selected="' + (t[0] === tab) + '" class="' + (t[0] === tab ? 'on' : '') + '" data-atab="' + t[0] + '">' + t[1] + '</button>'; }).join('') + '</div>' + body + '</div>';
+      $('#content').innerHTML = '<h1>Admin</h1><div class="summary">' + [['People', st.users], ['Contracts running', st.activeContracts], ['In escrow', rs(st.escrowHeld)], ['Open disputes', st.openDisputes], ['Open reports', st.openReports], ['Suspended', st.frozen], ['Visits, last 7 days', st.visits7 || 0]].map(function (x) { return '<div><div class="k">' + x[0] + '</div><div class="v">' + x[1] + '</div></div>'; }).join('') + '</div>' +
+        '<div class="panel" style="margin-top:24px"><div class="tabs" role="tablist">' + [['reports', 'Reports'], ['disputes', 'Disputes'], ['users', 'People'], ['visits', 'Visits']].map(function (t) { return '<button role="tab" aria-selected="' + (t[0] === tab) + '" class="' + (t[0] === tab ? 'on' : '') + '" data-atab="' + t[0] + '">' + t[1] + '</button>'; }).join('') + '</div>' + body + '</div>';
       $$('[data-atab]').forEach(function (b) { b.onclick = function () { S.adminTab = b.getAttribute('data-atab'); renderAdmin(); }; });
       var aq = $('#aq'); if (aq) aq.onsubmit = function (e) { e.preventDefault(); S.adminQ = aq.q.value.trim(); renderAdmin(); };
       $$('[data-resolve]').forEach(function (b) {
