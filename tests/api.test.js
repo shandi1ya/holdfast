@@ -276,6 +276,139 @@ check('HTTPS everywhere: http visitors behind a proxy are redirected', async () 
 });
 
 /* ================= production mode with real email ================= */
+/* ---------- a stand-in for Google: issues a signed ID token, like accounts.google.com does ---------- */
+function fakeGoogle(clientId) {
+  const http = require('http');
+  const crypto = require('crypto');
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const jwk = Object.assign(publicKey.export({ format: 'jwk' }), { kid: 'test-key', alg: 'RS256', use: 'sig' });
+  const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
+  const state = { nonce: '', profile: {}, codes: 0 };
+  const srv = http.createServer((req, res) => {
+    if (req.url === '/certs') { res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ keys: [jwk] })); }
+    if (req.url === '/token') {
+      state.codes++;
+      const now = Math.floor(Date.now() / 1000);
+      const head = b64({ alg: 'RS256', kid: 'test-key', typ: 'JWT' });
+      const body = b64(Object.assign({ iss: 'https://accounts.google.com', aud: clientId, iat: now, exp: now + 600, nonce: state.nonce, email_verified: true }, state.profile));
+      const sig = crypto.sign('RSA-SHA256', Buffer.from(head + '.' + body), privateKey).toString('base64url');
+      res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ id_token: head + '.' + body + '.' + sig }));
+    }
+    res.writeHead(404); res.end();
+  });
+  return new Promise((resolve) => srv.listen(0, '127.0.0.1', () => resolve({ url: 'http://127.0.0.1:' + srv.address().port, state, close: () => new Promise((r) => srv.close(r)) })));
+}
+
+check('Google sign-in, start to finish: only the browser that started it can finish it', async () => {
+  const CLIENT = '123456789012-abcdefghijklmnopqrstuvwxyz123456.apps.googleusercontent.com';
+  const G = await fakeGoogle(CLIENT);
+  const S = await startServer({ GOOGLE_CLIENT_ID: CLIENT, GOOGLE_CLIENT_SECRET: 'test-secret', GOOGLE_AUTH_URL: G.url + '/auth', GOOGLE_TOKEN_URL: G.url + '/token', GOOGLE_CERTS_URL: G.url + '/certs' });
+  try {
+    assert.strictEqual((await (await fetch(S.base + '/api/health')).json()).google, true, 'the log-in page shows the Google button');
+    // step 1: the visitor clicks "Continue with Google"
+    const begin = async () => {
+      const r = await fetch(S.base + '/auth/google', { redirect: 'manual' });
+      assert.strictEqual(r.status, 302);
+      const to = new URL(r.headers.get('location'));
+      assert(to.href.startsWith(G.url + '/auth?'), 'sent to Google');
+      assert.strictEqual(to.searchParams.get('redirect_uri'), S.base + '/auth/google/callback');
+      assert.strictEqual(to.searchParams.get('client_id'), CLIENT);
+      const sc = r.headers.get('set-cookie') || '';
+      assert(/^hf_oauth=[0-9a-f]{32};/.test(sc) && /HttpOnly/.test(sc) && /SameSite=Lax/.test(sc), 'a private cookie ties the attempt to this browser');
+      return { state: to.searchParams.get('state'), nonce: to.searchParams.get('nonce'), cookie: sc.split(';')[0] };
+    };
+    const callback = (a, cookie) => fetch(S.base + '/auth/google/callback?code=abc&state=' + a.state, { redirect: 'manual', headers: cookie ? { Cookie: cookie } : {} });
+
+    // an attacker starts a sign-in and sends the victim the link Google sent back: refused, nothing is asked of Google
+    let a = await begin();
+    let r = await callback(a, null);
+    assert.strictEqual(r.headers.get('location'), '/#gerror-expired', 'Google\'s reply without the cookie is refused');
+    a = await begin();
+    r = await callback(a, 'hf_oauth=' + '0'.repeat(32));
+    assert.strictEqual(r.headers.get('location'), '/#gerror-expired', 'a different browser\'s cookie is refused');
+    assert.strictEqual(G.state.codes, 0, 'no sign-in code was spent on the refused attempts');
+    r = await callback(a, a.cookie);
+    assert.strictEqual(r.headers.get('location'), '/#gerror-expired', 'each reply works once');
+    r = await fetch(S.base + '/auth/google/callback?code=abc&state=made-up', { redirect: 'manual' });
+    assert.strictEqual(r.headers.get('location'), '/#gerror-expired', 'a made-up state is refused');
+
+    // a new person signs up with Google
+    a = await begin();
+    G.state.nonce = a.nonce; G.state.profile = { sub: 'g-777', email: 'Asha@Example.com', name: 'Asha Rao' };
+    r = await callback(a, a.cookie);
+    const hop = r.headers.get('location');
+    assert(/^\/#g-[A-Za-z0-9_-]{20,}$/.test(hop), 'back to the site with a one-time code: ' + hop);
+    const code = hop.slice(4);
+    // the one-time code is useless in any other browser
+    let x = await post(S.base, '/api/google/exchange', { code });
+    assert.strictEqual(x.r.status, 400); assert(/different browser/.test(x.j.error));
+    x = await post(S.base, '/api/google/exchange', { code }, H(S.base, { Cookie: 'hf_oauth=' + 'f'.repeat(32) }));
+    assert.strictEqual(x.r.status, 400);
+    x = await post(S.base, '/api/google/complete', { code, role: 'client' });
+    assert.strictEqual(x.r.status, 400, 'and cannot create the account from another browser either');
+    // in the right browser it works
+    x = await post(S.base, '/api/google/exchange', { code }, H(S.base, { Cookie: a.cookie }));
+    assert.strictEqual(x.r.status, 200); assert.strictEqual(x.j.signup, true); assert.strictEqual(x.j.email, 'asha@example.com');
+    x = await post(S.base, '/api/google/complete', { code, role: 'freelancer' }, H(S.base, { Cookie: a.cookie }));
+    assert.strictEqual(x.r.status, 200);
+    const set = x.r.headers.getSetCookie();
+    assert(set.some((c) => /^hf_session=[^;]{20,}/.test(c)), 'signed in');
+    assert(set.some((c) => /^hf_oauth=;/.test(c) && /Max-Age=0/.test(c)), 'the sign-in cookie is removed afterwards');
+    const session = set.find((c) => c.startsWith('hf_session=')).split(';')[0];
+    const me = await (await fetch(S.base + '/api/me', { headers: { Cookie: session } })).json();
+    assert.strictEqual(me.user.email, 'asha@example.com'); assert.strictEqual(me.user.emailVerified, true); assert.strictEqual(me.user.role, 'freelancer');
+    x = await post(S.base, '/api/google/complete', { code, role: 'client' }, H(S.base, { Cookie: a.cookie }));
+    assert.strictEqual(x.r.status, 400, 'the code cannot be used twice');
+
+    // the same person comes back later: straight in
+    a = await begin();
+    G.state.nonce = a.nonce;
+    r = await callback(a, a.cookie);
+    x = await post(S.base, '/api/google/exchange', { code: r.headers.get('location').slice(4) }, H(S.base, { Cookie: a.cookie }));
+    assert.strictEqual(x.r.status, 200); assert(x.j.cookie, 'logged in');
+
+    // Google's reply for a different attempt (wrong nonce) or an unverified email is refused
+    a = await begin();
+    G.state.nonce = 'some-other-attempt';
+    r = await callback(a, a.cookie);
+    assert.strictEqual(r.headers.get('location'), '/#gerror-failed');
+    a = await begin();
+    G.state.nonce = a.nonce; G.state.profile = { sub: 'g-888', email: 'unverified@example.com', email_verified: false };
+    r = await callback(a, a.cookie);
+    assert.strictEqual(r.headers.get('location'), '/#gerror-failed');
+    // a broken cookie header is ignored, not an error
+    assert.strictEqual((await fetch(S.base + '/api/health', { headers: { Cookie: 'hf_oauth=%E0%A4%A; x=%zz' } })).status, 200);
+  } finally { await S.stop(); await G.close(); }
+});
+
+check('behind a proxy: a made-up X-Forwarded-For cannot dodge the rate limits', async () => {
+  const S = await startServer({ TRUST_PROXY: 'true' });
+  try {
+    // The proxy writes the real address at the right-hand end. Whatever the visitor puts on the left is ignored.
+    let last = 0;
+    for (let i = 0; i < 34; i++) {
+      const r = await fetch(S.base + '/api/login', { method: 'POST', headers: H(S.base, { 'X-Forwarded-For': '10.' + i + '.7.7, 203.0.113.9' }), body: JSON.stringify({ email: 'nobody' + i + '@example.com', password: 'x' }) });
+      last = r.status;
+    }
+    assert.strictEqual(last, 429, 'the limit follows the real address');
+    const other = await fetch(S.base + '/api/login', { method: 'POST', headers: H(S.base, { 'X-Forwarded-For': '10.1.7.7, 198.51.100.4' }), body: JSON.stringify({ email: 'nobody@example.com', password: 'x' }) });
+    assert.strictEqual(other.status, 401, 'a visitor at another real address is not affected');
+    const junk = await fetch(S.base + '/api/health', { headers: { 'X-Forwarded-For': '<script>, not-an-ip' } });
+    assert.strictEqual(junk.status, 200, 'a junk header falls back to the connection\'s own address');
+  } finally { await S.stop(); }
+});
+
+check('malformed addresses get a plain "bad request", not a server error', async () => {
+  const S = await startServer({});
+  try {
+    const http = require('http');
+    const raw = (p) => new Promise((resolve, reject) => { http.get(S.base + p, (res) => { res.resume(); resolve(res.statusCode); }).on('error', reject); });
+    for (const p of ['/%00', '/privacy%00', '/styles.css%00.html', '/a%0d%0ab', '/%E0%A4%A']) assert.strictEqual(await raw(p), 400, p);
+    assert(!/Request failed/.test(S.out()), 'and nothing is logged as a fault');
+    assert.strictEqual(await raw('/privacy'), 200);
+  } finally { await S.stop(); }
+});
+
 check('production mode: no demo accounts, no demo tools, emails go out by SMTP', async () => {
   const smtp = await fakeSmtp();
   const S = await startServer({ DEMO_MODE: 'false', PRACTICE_MONEY: 'false', SMTP_HOST: '127.0.0.1', SMTP_PORT: String(smtp.port), SMTP_USER: 'apikey', SMTP_PASS: 'secret', SMTP_ALLOW_PLAIN: 'true', MAIL_FROM: 'Holdfast <hello@holdfast.test>', ADMIN_EMAILS: 'boss@holdfast.test' });

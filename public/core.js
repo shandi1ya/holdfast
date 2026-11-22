@@ -1171,6 +1171,10 @@
       var all = Object.keys(store.users).map(function (k) { return store.users[k]; }).filter(function (x) { return !x.deleted; });
       var u = all.filter(function (x) { return x.googleId === profile.sub; })[0] || all.filter(function (x) { return x.email === email; })[0];
       var code = randomId() + randomId();
+      // The server gives the browser that started the sign-in a private cookie and passes its value here.
+      // The one-time code below then only works in that same browser, so a link to someone else's
+      // half-finished sign-in can't log you into their account.
+      var bind = String((ctx && ctx.oauthBind) || '');
       if (u) {
         if (!u.googleId) {
           // Google has verified this email, so link the accounts. If the email was never confirmed here,
@@ -1179,15 +1183,16 @@
           u.googleId = profile.sub;
         }
         u.emailVerified = true;
-        store.oauthPending[code] = { kind: 'login', userId: u.id, exp: Date.now() + 2 * 60 * 1000 };
+        store.oauthPending[code] = { kind: 'login', userId: u.id, bind: bind, exp: Date.now() + 2 * 60 * 1000 };
         return { code: code, kind: 'login' };
       }
-      store.oauthPending[code] = { kind: 'signup', profile: { sub: profile.sub, email: email, name: str(profile.name, 80) || email.split('@')[0] }, exp: Date.now() + 15 * 60 * 1000 };
+      store.oauthPending[code] = { kind: 'signup', profile: { sub: profile.sub, email: email, name: str(profile.name, 80) || email.split('@')[0] }, bind: bind, exp: Date.now() + 15 * 60 * 1000 };
       return { code: code, kind: 'signup' };
     }
-    function pending(code) {
+    function pending(code, ctx) {
       var p = store.oauthPending && store.oauthPending[String(code || '')];
       need(p && p.exp > Date.now(), 'This Google sign-in link has expired. Please try again.', 400);
+      need(safeEqual(String(p.bind || ''), String((ctx && ctx.oauthBind) || '')), 'This Google sign-in was started in a different browser. Please try again.', 400);
       return p;
     }
     function login(email, pw, ctx) {
@@ -1274,7 +1279,7 @@
         if (route('GET', 'health')) return ok(Object.assign({ app: 'holdfast', ok: true }, flags()));
         if (route('POST', 'visit')) { countVisit(body.page); return ok({ ok: true }); }
         if (route('POST', 'google', 'exchange')) {
-          var gp = pending(body.code);
+          var gp = pending(body.code, ctx);
           if (gp.kind === 'login') {
             var gl = store.users[gp.userId];
             need(gl && !gl.frozen && !gl.deleted, 'This account can\'t sign in', 403);
@@ -1283,7 +1288,7 @@
           return ok({ signup: true, name: gp.profile.name, email: gp.profile.email });
         }
         if (route('POST', 'google', 'complete')) {
-          var gs = pending(body.code);
+          var gs = pending(body.code, ctx);
           need(gs.kind === 'signup', 'Nothing to complete', 400);
           need(['client', 'freelancer', 'arbitrator'].indexOf(body.role) >= 0, 'Choose how you will use Holdfast');
           need(!findByEmail(gs.profile.email), 'That email is already registered', 409);

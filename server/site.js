@@ -12,12 +12,24 @@ const FALLBACK_CONTACT_URL = 'https://github.com/shandi1ya';
 const TEMPLATED = /\.(html|txt|xml|webmanifest)$/;
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
+// Only a plain http(s) address is ever written into a page.
+function cleanUrl(v) {
+  try {
+    const u = new URL(String(v || ''));
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return '';
+    return esc(u.origin + u.pathname.replace(/\/+$/, ''));
+  } catch (e) { return ''; }
+}
+// A Google client ID is public (it is not the secret), but it still has to look like one before it goes into a page.
+const GOOGLE_ID = /^[0-9]{6,}-[a-z0-9]{10,}\.apps\.googleusercontent\.com$/;
+
 function siteVars(opts) {
   const o = opts || {};
   let email = String(o.contactEmail || DEFAULT_CONTACT_EMAIL).trim();
   if (!/^[^@\s<>"']+@[^@\s<>"']+\.[^@\s<>"']+$/.test(email)) email = '';
   return {
-    SITE_URL: String(o.siteUrl || '').replace(/\/+$/, ''),
+    SITE_URL: cleanUrl(o.siteUrl),
+    GOOGLE_CLIENT_ID: GOOGLE_ID.test(String(o.googleClientId || '').trim()) ? String(o.googleClientId).trim() : '',
     ANALYTICS: ['server', 'vercel'].includes(o.analytics) ? o.analytics : 'off',
     CONTACT_EMAIL: esc(email),
     CONTACT_LINK: email
@@ -27,7 +39,7 @@ function siteVars(opts) {
 }
 
 function render(text, vars) {
-  return String(text).replace(/%(SITE_URL|ANALYTICS|CONTACT_EMAIL|CONTACT_LINK)%/g, (m, k) => vars[k]);
+  return String(text).replace(/%(SITE_URL|ANALYTICS|CONTACT_EMAIL|CONTACT_LINK|GOOGLE_CLIENT_ID)%/g, (m, k) => vars[k]);
 }
 
 module.exports = { siteVars, render, TEMPLATED };

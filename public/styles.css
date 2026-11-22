@@ -769,3 +769,7 @@ body.has-cookiebar #toasts { bottom: 130px; }
 [data-theme="dark"] .hvisual::before { opacity: .3; }
 @media (max-width: 1280px) { .hvisual::before { inset: -40px 0; } }
 @media (max-width: 720px) { .hvisual::before { inset: -24px 0; } }
+
+/* Google's own sign-in button (browser demo). It draws itself inside this box. */
+.gsi { min-height: 44px; display: flex; justify-content: center; color-scheme: light; }
+.gsi .btn { width: 100%; }

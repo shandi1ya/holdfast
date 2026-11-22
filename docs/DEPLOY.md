@@ -14,6 +14,13 @@ If you only want a live link for your portfolio, you don't need a server at all.
 3. Your site is live at `https://holdfast-xxxx.vercel.app`. Every push to `main` redeploys it.
 4. Optional, to see how many people visit: open the project's **Analytics** tab in Vercel and click **Enable**, then redeploy. Visits are counted only for people who choose "Allow" on the cookie notice.
 5. Optional, to show a contact email in the footer, privacy policy and terms: under **Settings → Environment Variables**, add `CONTACT_EMAIL` with your address, then redeploy. Until then the contact link points to the GitHub page.
+6. Optional, to switch on **Continue with Google** on the demo (about 10 minutes):
+   1. Go to **https://console.cloud.google.com**, sign in, and create a project called `Holdfast` (project picker at the top → **New project**).
+   2. Open **Google Auth Platform → Branding** (older screens call it **APIs & Services → OAuth consent screen**). Choose **External**, enter the app name `Holdfast` and your email, and save. Then, under **Audience**, click **Publish app** so anyone with a Google account can sign in. While it stays in "Testing", only the test users you list can.
+   3. Open **Google Auth Platform → Clients** (or **APIs & Services → Credentials**) → **Create client** → **Web application**. Under **Authorized JavaScript origins** add your site's address exactly, for example `https://holdfast-xxxx.vercel.app`, with no `/` at the end. Leave the redirect URIs empty. Click **Create** and copy the **Client ID**. It ends in `.apps.googleusercontent.com`.
+   4. In Vercel, open **Settings → Environment Variables**, add `GOOGLE_CLIENT_ID` with that ID, then redeploy.
+
+   The client ID is public, so it is safe in Vercel's settings. The demo never needs the client *secret*; don't put it anywhere. In the demo, Google confirms who the person is, the page checks Google's signature, and the account is saved in that visitor's browser like every other demo account.
 
 If you add your own domain later, Vercel uses it automatically for the sitemap and link previews. To force a particular address, add `SITE_URL` (for example `https://holdfast.yourname.com`) the same way.
 
@@ -47,7 +54,7 @@ Copy `.env.example` to `.env` (or type the same values into your host's "Environ
 | `CONTACT_EMAIL` | The address visitors can write to. Shown in the footer, privacy policy and terms. |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM` | From your email provider (below) |
 | `DATA_DIR` | The path of the persistent disk, e.g. `/data` |
-| `TRUST_PROXY` | `true` behind Caddy, Nginx or Fly (set automatically on Render and Railway) |
+| `TRUST_PROXY` | `true` behind one proxy of your own, such as Caddy or Nginx (set automatically on Render and Railway). If two of your own proxies sit in front, use `2`. Holdfast then reads the visitor's address from the part of the request your proxy wrote, never from what the visitor sent |
 
 Optional: `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` ([SETUP.md](SETUP.md#turn-on-google-sign-in-optional-about-10-minutes); set the redirect URI to `PUBLIC_URL` + `/auth/google/callback`), `ANTHROPIC_API_KEY` for AI dispute summaries, `ALERT_WEBHOOK_URL` for error alerts.
 

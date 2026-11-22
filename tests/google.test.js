@@ -95,5 +95,17 @@ test('builds the Google consent URL with state and nonce', () => {
     store.oauthPending[r.code].exp = Date.now() - 1;
     assert.strictEqual(call('POST', '/api/google/exchange', { code: r.code }).status, 400);
   });
+  test('a sign-in started in one browser cannot be finished in another', () => {
+    const mine = { oauthBind: 'browser-a-secret' }, theirs = { oauthBind: 'browser-b-secret' };
+    const r = app.googleSignIn({ sub: 'g-riya', email: 'client@demo.in', name: 'Riya' }, mine);
+    assert.strictEqual(app.handle('POST', '/api/google/exchange', { code: r.code }, null, theirs).status, 400, 'another browser');
+    assert.strictEqual(app.handle('POST', '/api/google/exchange', { code: r.code }, null, {}).status, 400, 'no cookie at all');
+    assert.ok(/different browser/.test(app.handle('POST', '/api/google/exchange', { code: r.code }, null, {}).body.error));
+    const ok = app.handle('POST', '/api/google/exchange', { code: r.code }, null, mine);
+    assert.strictEqual(ok.status, 200); assert.ok(ok.body.token);
+    const s2 = app.googleSignIn({ sub: 'g-3', email: 'new.person@gmail.com', name: 'New Person' }, mine);
+    assert.strictEqual(app.handle('POST', '/api/google/complete', { code: s2.code, role: 'client' }, null, theirs).status, 400, 'sign-up is tied to the browser too');
+    assert.strictEqual(app.handle('POST', '/api/google/complete', { code: s2.code, role: 'client' }, null, mine).status, 200);
+  });
   console.log('\n' + passed + ' Google sign-in checks passed');
 })().catch((e) => { console.error(e); process.exit(1); });

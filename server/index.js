@@ -81,6 +81,9 @@ const REDIRECT_URI = CFG.publicUrl + '/auth/google/callback';
 const PUBLIC_DIR = path.join(ROOT, 'public');
 const MAX_BODY = Math.ceil(CFG.maxUploadMb * 1024 * 1024 * 1.4) + 64 * 1024; // base64 makes files ~33% bigger
 const COOKIE = SECURE_COOKIE ? '__Host-hf_session' : 'hf_session';
+const OAUTH_COOKIE = SECURE_COOKIE ? '__Host-hf_oauth' : 'hf_oauth';   // ties a Google sign-in to the browser that started it
+// How many proxies of our own sit in front (TRUST_PROXY=2 for two). "true" means one.
+const PROXY_HOPS = /^[1-9]$/.test(String(env.TRUST_PROXY || '')) ? Number(env.TRUST_PROXY) : 1;
 const MAX_JSON = 200 * 1024; // forms are small; only file uploads may be bigger
 
 /* ---------- start-up safety checks ---------- */
@@ -143,14 +146,34 @@ function save() { try { db.save(); } catch (e) { log('error', 'Could not save th
 save();
 
 /* ---------- helpers ---------- */
+/* The visitor's IP address, used for rate limits and the device list.
+   Behind a proxy the address arrives in a header, and a visitor can send their own copy of X-Forwarded-For
+   to pretend to be someone else. So: use the header the host itself overwrites (Cloudflare in front of
+   Render, Railway's edge), otherwise count back from the right-hand end of X-Forwarded-For, which is the
+   part written by our own proxy. */
+const IP_RE = /^[0-9a-fA-F:.]{3,45}$/;
 function clientIp(req) {
-  if (CFG.trustProxy && req.headers['x-forwarded-for']) return String(req.headers['x-forwarded-for']).split(',')[0].trim();
-  return req.socket.remoteAddress || '';
+  const direct = req.socket.remoteAddress || '';
+  if (!CFG.trustProxy) return direct;
+  const h = req.headers;
+  const single = (env.RENDER && h['cf-connecting-ip']) || (env.RAILWAY_ENVIRONMENT && h['x-real-ip']) || '';
+  if (single && IP_RE.test(String(single).trim())) return String(single).trim();
+  const chain = String(h['x-forwarded-for'] || '').split(',').map((x) => x.trim()).filter(Boolean);
+  const ip = chain[Math.max(0, chain.length - PROXY_HOPS)];
+  return ip && IP_RE.test(ip) ? ip : direct;
 }
 function parseCookies(req) {
   const out = {};
-  String(req.headers.cookie || '').split(';').forEach((p) => { const i = p.indexOf('='); if (i > 0) out[p.slice(0, i).trim()] = decodeURIComponent(p.slice(i + 1).trim()); });
+  String(req.headers.cookie || '').split(';').forEach((p) => { const i = p.indexOf('='); if (i > 0) { try { out[p.slice(0, i).trim()] = decodeURIComponent(p.slice(i + 1).trim()); } catch (e) { /* a malformed cookie is ignored */ } } });
   return out;
+}
+function oauthCookie(value) {
+  const base = OAUTH_COOKIE + '=' + (value || '') + '; Path=/; HttpOnly; SameSite=Lax' + (SECURE_COOKIE ? '; Secure' : '');
+  return value ? base + '; Max-Age=' + 15 * 60 : base + '; Max-Age=0';
+}
+function sameSecret(a, b) {
+  const x = crypto.createHash('sha256').update(String(a)).digest(), y = crypto.createHash('sha256').update(String(b)).digest();
+  return crypto.timingSafeEqual(x, y);
 }
 function sessionCookie(token) {
   const base = COOKIE + '=' + (token || '') + '; Path=/; HttpOnly; SameSite=Lax' + (SECURE_COOKIE ? '; Secure' : '');
@@ -227,6 +250,7 @@ function notFound(req, res) {
 function serveStatic(req, res) {
   let p;
   try { p = decodeURIComponent(req.url.split('?')[0]); } catch (e) { res.writeHead(400); return res.end('Bad request'); }
+  if (/[\x00-\x1f\x7f]/.test(p)) { res.writeHead(400); return res.end('Bad request'); }
   if (p === '/') p = '/index.html';
   // one address per page: /privacy.html moves to /privacy
   if (/^\/[a-z0-9-]+\.html$/.test(p) && p !== '/index.html' && p !== '/404.html') { res.writeHead(301, { Location: p.slice(0, -5) }); return res.end(); }
@@ -244,7 +268,7 @@ function serveStatic(req, res) {
 }
 
 /* ---------- Google sign-in ---------- */
-const oauthStates = new Map(); // state -> { nonce, exp }  (protects against forged callbacks)
+const oauthStates = new Map(); // state -> { nonce, bind, exp }  (protects against forged callbacks)
 async function handleGoogle(req, res, ctx) {
   const url = new URL(req.url, CFG.publicUrl);
   if (!GOOGLE_ON) return redirect(res, '/#login');
@@ -253,8 +277,11 @@ async function handleGoogle(req, res, ctx) {
     if (oauthStates.size > 5000) return redirect(res, '/#gerror-failed');
     const state = crypto.randomBytes(16).toString('hex');
     const nonce = crypto.randomBytes(16).toString('hex');
-    oauthStates.set(state, { nonce, exp: Date.now() + 10 * 60 * 1000 });
-    return redirect(res, google.authUrl({ clientId: CFG.googleId, redirectUri: REDIRECT_URI, state, nonce }));
+    // A private cookie for this browser. Google's reply is only accepted from the browser that holds it,
+    // so nobody can hand you a link that finishes *their* sign-in in *your* browser.
+    const bind = crypto.randomBytes(16).toString('hex');
+    oauthStates.set(state, { nonce, bind, exp: Date.now() + 10 * 60 * 1000 });
+    return redirect(res, google.authUrl({ clientId: CFG.googleId, redirectUri: REDIRECT_URI, state, nonce }), { 'Set-Cookie': oauthCookie(bind) });
   }
   if (url.pathname === '/auth/google/callback') {
     const state = url.searchParams.get('state');
@@ -262,6 +289,9 @@ async function handleGoogle(req, res, ctx) {
     oauthStates.delete(state);
     if (url.searchParams.get('error')) return redirect(res, '/#gerror-cancelled');
     if (!saved || saved.exp < Date.now()) return redirect(res, '/#gerror-expired');
+    const bind = parseCookies(req)[OAUTH_COOKIE] || '';
+    if (!bind || !sameSecret(bind, saved.bind)) { log('warn', 'Google sign-in refused: reply arrived in a different browser'); return redirect(res, '/#gerror-expired'); }
+    ctx.oauthBind = bind;
     try {
       const idToken = await google.exchangeCode({ code: url.searchParams.get('code'), clientId: CFG.googleId, clientSecret: CFG.googleSecret, redirectUri: REDIRECT_URI });
       const profile = google.verifyIdToken(idToken, { keys: await google.googleKeys(), clientId: CFG.googleId, nonce: saved.nonce });
@@ -302,6 +332,7 @@ function handleApi(req, res, ctx) {
   const bearer = auth.startsWith('Bearer ') ? auth.slice(7) : null;
   const cookieToken = cookies[COOKIE] || null;
   const token = bearer || cookieToken;
+  ctx.oauthBind = cookies[OAUTH_COOKIE] || '';
   const browser = req.headers['x-holdfast'] === '1';   // our own pages; other API clients send "X-Holdfast: api" and get a token back
 
   // CSRF: every change must carry the X-Holdfast header (other websites can't add it without our permission)
@@ -392,7 +423,7 @@ function handleApi(req, res, ctx) {
     const extra = {};
     // Browsers get the session as an HttpOnly cookie rather than a token they could leak
     if (result.status === 200 && result.body && typeof result.body.token === 'string') {
-      extra['Set-Cookie'] = sessionCookie(result.body.token);
+      extra['Set-Cookie'] = /^\/api\/google\//.test(url.pathname) ? [sessionCookie(result.body.token), oauthCookie(null)] : sessionCookie(result.body.token);
       if (browser) { result.body = Object.assign({}, result.body); delete result.body.token; result.body.cookie = true; }
     }
     if (result.status === 200 && /^\/api\/(logout|account\/delete)/.test(url.pathname) && cookieToken) extra['Set-Cookie'] = sessionCookie(null);
