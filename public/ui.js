@@ -703,10 +703,108 @@
   }
 
   var GLOGO = '<svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true"><path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34.1 6.1 29.3 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.3-.1-2.4-.4-3.5z"/><path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34.1 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-7.9l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C37 39.2 44 34 44 24c0-1.3-.1-2.4-.4-3.5z"/></svg>';
+  /* ---------------- Google sign-in ----------------
+     Full version (server): a link to /auth/google; the server talks to Google and checks the reply.
+     Browser demo (no server): Google's own button runs in the page, Google confirms who the person is with a
+     signed message (an "ID token"), and this code checks that signature before creating the demo account. */
+  var GOOGLE_CLIENT = (function () {
+    var m = $('meta[name="hf-google-client"]'), v = m ? String(m.getAttribute('content') || '') : '';
+    return /^[0-9]{6,}-[a-z0-9]{10,}\.apps\.googleusercontent\.com$/.test(v) ? v : '';
+  })();
+  var GOOGLE_KEYS_URL = 'https://www.googleapis.com/oauth2/v3/certs';
+  var Gsi = { loading: null, nonce: null, keys: null, keysAt: 0 };
   function googleButton() {
     if (Api.mode === 'server' && Api.google) return '<a class="btn gbtn block" href="/auth/google">' + GLOGO + 'Continue with Google</a>';
-    var why = Api.mode === 'server' ? 'Google sign-in is off. Add a Google client ID to the .env file to turn it on (see README).' : 'Google sign-in works in the full version (npm start) once you add a Google client ID. This hosted demo can\'t connect to Google.';
+    if (Api.mode === 'local' && GOOGLE_CLIENT) {
+      return '<div class="gsi" id="gsi-btn"><button class="btn gbtn block" type="button" disabled>' + GLOGO + 'Loading Google sign-in…</button></div>' +
+        '<p class="tiny muted" id="gnote" style="margin:8px 0 0">In this demo your account is saved only in this browser.</p>';
+    }
+    var why = Api.mode === 'server' ? 'Google sign-in isn\'t switched on for this site yet. Use your email instead.' : 'Google sign-in isn\'t switched on for this demo yet. Use a demo account or your email instead.';
     return '<button class="btn gbtn block" type="button" disabled aria-describedby="gnote">' + GLOGO + 'Continue with Google</button><p class="tiny muted" id="gnote" style="margin:8px 0 0">' + why + '</p>';
+  }
+  function loadGoogleScript() {
+    if (window.google && window.google.accounts && window.google.accounts.id) return Promise.resolve();
+    if (Gsi.loading) return Gsi.loading;
+    Gsi.loading = new Promise(function (resolve, reject) {
+      var sc = document.createElement('script');
+      sc.src = 'https://accounts.google.com/gsi/client'; sc.async = true;
+      sc.onload = function () { resolve(); };
+      sc.onerror = function () { Gsi.loading = null; reject(new Error('Google sign-in couldn\'t load. Check your connection, or switch off any ad blocker for this page.')); };
+      document.head.appendChild(sc);
+    });
+    return Gsi.loading;
+  }
+  // Draw Google's button into the log-in page (browser demo only)
+  function mountGoogle() {
+    var box = $('#gsi-btn');
+    if (!box) return;
+    loadGoogleScript().then(function () {
+      box = $('#gsi-btn');
+      if (!box) return;   // the visitor has moved to another page
+      var rnd = new Uint8Array(16); crypto.getRandomValues(rnd);
+      Gsi.nonce = Array.prototype.map.call(rnd, function (x) { return ('0' + x.toString(16)).slice(-2); }).join('');
+      window.google.accounts.id.initialize({ client_id: GOOGLE_CLIENT, callback: onGoogleCredential, nonce: Gsi.nonce, auto_select: false, ux_mode: 'popup' });
+      var w = Math.max(200, Math.min(400, Math.floor(box.getBoundingClientRect().width) || 320));
+      box.innerHTML = '';
+      window.google.accounts.id.renderButton(box, { type: 'standard', theme: document.documentElement.getAttribute('data-theme') === 'dark' ? 'filled_black' : 'outline', size: 'large', text: 'continue_with', shape: 'rectangular', logo_alignment: 'center', width: w });
+    }).catch(function (e) {
+      var b = $('#gsi-btn'), n = $('#gnote');
+      if (b) b.innerHTML = '<button class="btn gbtn block" type="button" disabled>' + GLOGO + 'Continue with Google</button>';
+      if (n) { n.textContent = e.message; n.setAttribute('role', 'alert'); }
+    });
+  }
+  function onGoogleCredential(resp) {
+    verifyGoogleToken(resp && resp.credential).then(function (profile) {
+      var r = Api.local.googleSignIn(profile, {});
+      Api.saveLocal();
+      finishGoogle(r.code);
+    }).catch(function (e) { toast(e && e.message ? e.message : 'Google sign-in didn\'t work. Please try again.', true); });
+  }
+  function b64urlBytes(str) {
+    var b = atob(String(str).replace(/-/g, '+').replace(/_/g, '/')), out = new Uint8Array(b.length);
+    for (var i = 0; i < b.length; i++) out[i] = b.charCodeAt(i);
+    return out;
+  }
+  function googleKeys() {
+    if (Gsi.keys && Date.now() - Gsi.keysAt < 3600 * 1000) return Promise.resolve(Gsi.keys);
+    return fetch(GOOGLE_KEYS_URL, { credentials: 'omit' }).then(function (r) {
+      if (!r.ok) throw new Error('bad status');
+      return r.json();
+    }).then(function (j) { Gsi.keys = j.keys || []; Gsi.keysAt = Date.now(); return Gsi.keys; })
+      .catch(function () { throw new Error('Couldn\'t check the reply from Google. Please try again.'); });
+  }
+  /* Check Google's signed message before trusting anything in it: the signature (with Google's public keys),
+     that it was made for this site and this attempt, by Google, is still in date, and the email is verified. */
+  function verifyGoogleToken(token) {
+    var bad = function (why) { return Promise.reject(new Error('Google sign-in didn\'t work (' + why + '). Please try again.')); };
+    var parts = String(token || '').split('.');
+    if (parts.length !== 3) return bad('unreadable reply');
+    var header, payload;
+    try {
+      header = JSON.parse(new TextDecoder().decode(b64urlBytes(parts[0])));
+      payload = JSON.parse(new TextDecoder().decode(b64urlBytes(parts[1])));
+    } catch (e) { return bad('unreadable reply'); }
+    if (!header || header.alg !== 'RS256') return bad('unexpected signature type');
+    return googleKeys().then(function (keys) {
+      var jwk = keys.filter(function (k) { return k.kid === header.kid && k.kty === 'RSA'; })[0];
+      if (!jwk) throw new Error('Google sign-in didn\'t work (unknown signing key). Please try again.');
+      return crypto.subtle.importKey('jwk', { kty: 'RSA', n: jwk.n, e: jwk.e, alg: 'RS256', ext: true }, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['verify']);
+    }).then(function (key) {
+      return crypto.subtle.verify('RSASSA-PKCS1-v1_5', key, b64urlBytes(parts[2]), new TextEncoder().encode(parts[0] + '.' + parts[1]));
+    }).then(function (ok) {
+      var now = Math.floor(Date.now() / 1000), aud = Array.isArray(payload.aud) ? payload.aud : [payload.aud];
+      var why = !ok ? 'signature did not match'
+        : ['accounts.google.com', 'https://accounts.google.com'].indexOf(payload.iss) < 0 ? 'not issued by Google'
+        : aud.indexOf(GOOGLE_CLIENT) < 0 ? 'made for a different site'
+        : !payload.exp || payload.exp < now - 60 ? 'the reply has expired'
+        : payload.iat && payload.iat > now + 300 ? 'the reply is dated in the future'
+        : !Gsi.nonce || payload.nonce !== Gsi.nonce ? 'the reply belongs to another attempt'
+        : payload.email_verified !== true && payload.email_verified !== 'true' ? 'Google has not verified this email address'
+        : !payload.sub || !payload.email ? 'no email address' : '';
+      if (why) throw new Error('Google sign-in didn\'t work (' + why + '). Please try again.');
+      Gsi.nonce = null;   // one use
+      return { sub: String(payload.sub), email: String(payload.email), name: payload.name ? String(payload.name) : '' };
+    });
   }
 
   // Back from Google: swap the one-time code for a session, or ask a new user how they'll use Holdfast
@@ -785,6 +883,7 @@
         showFormError(f, $('.aerr'), er.message, { email: f.email, password: f.password, name: f.name });
       });
     };
+    mountGoogle();
     $$('[data-demo]').forEach(function (b) {
       b.onclick = function () {
         busy(b, true);

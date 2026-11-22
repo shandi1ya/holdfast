@@ -11,6 +11,8 @@
  *   SITE_URL        the public address, e.g. https://holdfast.example.com
  *                   (on Vercel this is worked out from the project's production domain)
  *   CONTACT_EMAIL   the address shown in the footer, privacy policy and terms
+ *   GOOGLE_CLIENT_ID  turns on "Continue with Google" in the demo. This is the public client ID, never the secret.
+ *                   In Google Cloud, add the site's address under "Authorized JavaScript origins".
  *   ANALYTICS       "vercel" to load Vercel Web Analytics, "off" for none (default: vercel on Vercel, otherwise off)
  */
 const fs = require('fs');
@@ -31,7 +33,7 @@ const siteUrl = env.SITE_URL
   || (env.VERCEL_PROJECT_PRODUCTION_URL ? 'https://' + env.VERCEL_PROJECT_PRODUCTION_URL : '')
   || (env.VERCEL_URL ? 'https://' + env.VERCEL_URL : '');
 const analytics = env.ANALYTICS !== undefined ? env.ANALYTICS : (env.VERCEL ? 'vercel' : 'off');
-const vars = site.siteVars({ siteUrl, analytics, contactEmail: env.CONTACT_EMAIL });
+const vars = site.siteVars({ siteUrl, analytics, contactEmail: env.CONTACT_EMAIL, googleClientId: env.GOOGLE_CLIENT_ID });
 
 fs.rmSync(OUT, { recursive: true, force: true });
 fs.cpSync(SRC, OUT, { recursive: true });
@@ -51,5 +53,6 @@ let filled = 0;
 console.log('Built the static demo in ' + path.relative(ROOT, OUT) + ' (' + filled + ' pages filled in).');
 console.log('  Site address:  ' + (vars.SITE_URL || 'not set'));
 console.log('  Visit counts:  ' + (vars.ANALYTICS === 'vercel' ? 'Vercel Web Analytics (turn it on under Analytics in the Vercel dashboard)' : 'off'));
+console.log('  Google sign-in: ' + (vars.GOOGLE_CLIENT_ID ? 'on' : env.GOOGLE_CLIENT_ID ? 'off (GOOGLE_CLIENT_ID does not look like a Google client ID)' : 'off (set GOOGLE_CLIENT_ID to turn it on)'));
 console.log('  Contact:       ' + (vars.CONTACT_EMAIL || 'GitHub page (set CONTACT_EMAIL to show an email address)'));
 if (!vars.SITE_URL) console.log('  ! SITE_URL is not set, so link previews and the sitemap will not have full addresses.');

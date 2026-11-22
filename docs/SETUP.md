@@ -38,7 +38,7 @@ The "Continue with Google" button works once you give Holdfast a free Google **c
 
 Keep the secret private: never share or upload the `.env` file. If you later put Holdfast online at a real address, set `PUBLIC_URL` in `.env` to that address and add `https://your-address/auth/google/callback` as another redirect URI in Google.
 
-How it stays secure: the server checks a random "state" value to block forged sign-ins. It then verifies Google's signed ID token: Google's signature, that it was made for *your* app, that it isn't expired, and that Google has verified the email. An existing account with the same email is linked automatically. New Google users choose client, freelancer or arbitrator before their account is created. The hosted demo page can't connect to Google, so there the button is shown greyed out.
+How it stays secure: the server checks a random "state" value to block forged sign-ins, and a private cookie makes sure Google's reply is only accepted in the browser that started the sign-in. It then verifies Google's signed ID token: Google's signature, that it was made for *your* app, that it isn't expired, and that Google has verified the email. An existing account with the same email is linked automatically. New Google users choose client, freelancer or arbitrator before their account is created. The hosted demo page can't connect to Google, so there the button is shown greyed out.
 
 ## Try these scenarios
 
