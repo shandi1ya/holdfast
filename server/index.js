@@ -507,7 +507,12 @@ async function aiJob() {
       const rec = app.disputeRecord(d.contractId, d.milestoneId);
       if (!rec) continue;
       try { app.setAiSummary(d.contractId, d.milestoneId, await ai.summarise(rec, { apiKey: CFG.aiKey, model: CFG.aiModel })); save(); }
-      catch (e) { log('warn', 'AI summary failed', { error: e.message }); break; }
+      catch (e) {
+        log('warn', 'AI summary failed', { error: e.message });
+        // a reply that tried to decide the case is not retried: the arbitrators use the evidence and the rule-based review
+        if (/discarded/.test(e.message)) { app.setAiSummary(d.contractId, d.milestoneId, { discarded: true, flags: [...ai.scanText(rec)] }); save(); continue; }
+        break;
+      }
     }
   } finally { aiBusy = false; }
 }

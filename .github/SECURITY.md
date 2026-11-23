@@ -27,6 +27,27 @@ Run `npm run security` to go through this whole list automatically. After you pu
 - A professional penetration test of the deployed site.
 - Terms of service and a privacy policy, written with a lawyer.
 
+## What a hacker tries first
+
+A second checklist, from a video on the 14 things attackers try on AI-built apps. Each one is attempted for real in `tests/hacker.test.js`, which runs with `npm test` on every push.
+
+| Attack | Why it fails on Holdfast |
+|---|---|
+| 1. Type `/admin` | Admin pages answer "not found" unless you are on `ADMIN_EMAILS` with a confirmed email. Checked on the server, not just hidden in the page |
+| 2. Change the ID in the address | Every contract, file and action is checked against the signed-in person. Even the client can't open the full deliverable before paying |
+| 3. API key in the browser | Keys live only in the server's `.env`. The test scans everything sent to browsers for key patterns |
+| 4. Edit the price | Amounts come from the agreed contract, never from the request. Changing a price needs the other side to accept, and money already in escrow can't be repriced |
+| 5. Order -1 items | Amounts, days, percentages and stars are whole numbers within fixed ranges. Negative, zero, huge and non-numbers are refused |
+| 6. Fake a payment | Only the right person at the right step can fund, approve or submit. Extra fields such as `status`, `wallet`, `role` or `isAdmin` are ignored |
+| 7. Redeem it 100 times | Each payment, acceptance, settlement and email link works once. Approving 100 times pays once |
+| 8. Admin at sign-up | The sign-up form accepts only client, freelancer or arbitrator. The admin's email alone is not enough |
+| 9. Guess the login code | Links carry 48+ random characters, not 6 digits. 5 wrong passwords lock the account, and every sign-in route is rate-limited |
+| 10. Prompt-inject your AI | The AI dispute summary has no power: it moves no money and casts no vote. The evidence is fenced off as untrusted data, a reply that tries to decide the case is thrown away, and arbitrators are warned when evidence contains text aimed at an AI |
+| 11. Script in your username | Names are escaped wherever they appear, and the Content-Security-Policy blocks inline scripts |
+| 12. Upload a non-photo | The file's real contents must match its name. Web pages, SVG and programs are refused, and downloads are served sandboxed |
+| 13. `.env` in Git | `.gitignore` keeps it out, and the security check scans the whole history for keys |
+| 14. Query your database | Searches never become database commands: every query uses fixed statements with placeholders |
+
 ## Reporting a vulnerability
 
 Please report security problems privately, not in a public issue: open the repository's **Security** tab and choose **Report a vulnerability**, or use [this link](https://github.com/shandi1ya/holdfast/security/advisories/new). Include the steps to reproduce it. You'll get a reply within a week.
