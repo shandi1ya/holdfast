@@ -17,21 +17,22 @@
 
 ## Tokens
 
-**Colour (v5, "stone and saffron")**
+**Theme (v6, "Klein blue")**
 
-v3 used the default blue every generated site and most fintech products share. v4 tried a green "stamp paper" palette, which didn't land. v5 keeps the one part that worked, saffron for money held in escrow, and puts it on quiet warm-stone neutrals, so the only bright colour on screen is the thing that matters.
+Chosen from three complete theme samples (Editorial, Playful, Klein blue) and four typefaces, all rendered on the real site. v3 used the default bright blue that most generated sites share; v4 (green) and v5 (stone and saffron) didn't land. v6 is a bright, neutral product look with a light sidebar and a single deep ultramarine, International Klein Blue, which is much darker and inkier than the usual UI blue.
 
 | Role | Light | Dark | Why |
 |---|---|---|---|
-| Page | stone `#F1F0EC` | `#171513` | Warm grey, not cream and not cool blue-grey. Dark mode is warm charcoal, not navy-black |
-| Cards | `#FBFAF8` | `#201E1B` | A lighter sheet on the page |
-| Text | `#1D1B18` | `#EEEAE4` | Warm near-black |
-| Frame: sidebar, banner, closing panel | charcoal `#25221E` | `#100E0C` | A firm frame that keeps the content area calm |
-| Actions + money locked in escrow | saffron `#EFA00B` | `#F2B232` | The one bright colour. Fills only, with dark text on top |
-| Brand text and outlines | bronze `#7E4A00` | `#F6C866` | Saffron is too light to read as text, so links, step numbers and selected outlines use this |
-| Paid / success | green `#2E7D4F` | `#5FC48A` | Money that has been released |
-| Waiting on someone | ink blue `#3A5F8A` | `#84AEDB` | Kept apart from saffron so "waiting" never looks like "locked" |
+| Page | `#F5F5F3` | `#111114` | Bright neutral grey. Dark mode is neutral graphite, not navy-black |
+| Cards | `#FFFFFF` | `#1A1A1F` | |
+| Text | `#0D0D12` | `#EDEDF0` | |
+| Sidebar | white with a hairline border | `#16161A` | A light frame keeps the whole app bright |
+| Actions + money locked in escrow | Klein blue `#002FA7` | `#7C9BFF` | The one strong colour. White text on it in light mode |
+| Paid / success | green `#1C7A49` | `#5FC48A` | Money that has been released |
+| Waiting on someone | burnt orange `#B4560A` | `#F0A35E` | Kept away from blue so "waiting" never looks like "locked" |
 | Dispute / danger | red `#B42318` | `#F07A6E` | Standard error colour |
+
+**Type:** Onest for headlines and text. A friendly, rounded grotesk with a Cyrillic heritage, less common than Inter or Geist. Headlines are set heavy (750) and tight (-0.04em).
 
 Escrow strip states: striped marigold = locked, solid green = paid, dashed outline = not funded yet, striped red = frozen in dispute, blue underline = waiting for review. Pattern + icon + words, never colour alone. Locked (marigold) and paid (green) also differ strongly in lightness, so they stay distinct for red-green colour-blind users.
 

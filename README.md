@@ -7,7 +7,7 @@
 **Milestone escrow for freelancers and clients, so neither side gets ghosted.**
 
 [![CI](https://github.com/shandi1ya/holdfast/actions/workflows/ci.yml/badge.svg)](https://github.com/shandi1ya/holdfast/actions/workflows/ci.yml)
-![Node.js 22+](https://img.shields.io/badge/node-%E2%89%A522.5-25221E)
+![Node.js 22+](https://img.shields.io/badge/node-%E2%89%A522.5-002FA7)
 ![Dependencies: none](https://img.shields.io/badge/dependencies-0-2E7D4F)
 
 [Run it locally](#run-it-locally) · [Deploy](docs/DEPLOY.md) · [API](docs/API.md) · [Security](.github/SECURITY.md)
