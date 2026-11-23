@@ -1373,7 +1373,10 @@
       h += '<div style="margin-top:16px"><b class="small">Evidence review</b><div class="tiny muted" style="margin-bottom:6px">Points-based scoring of the record. Every point is shown.</div>' +
         d.review.findings.map(function (f) { return '<div class="finding"><span class="d ' + (f.delta > 0 ? 'pos' : f.delta < 0 ? 'neg' : '') + '">' + (f.delta > 0 ? '+' + f.delta : f.delta < 0 ? f.delta : '') + '</span><span>' + esc(f.text) + '</span></div>'; }).join('') +
         splitBar(m.amount, d.review.recommendedPct, 'Recommended') + '</div>' +
-        (d.review.ai ? '<div class="aisum"><div class="row between"><b class="small">AI summary of the evidence</b><span class="tiny muted">Advisory only. It doesn\'t decide anything.</span></div><div class="small" style="white-space:pre-wrap;margin-top:6px">' + esc(d.review.ai.text) + '</div></div>' : '');
+        (d.review.ai ? '<div class="aisum"><div class="row between"><b class="small">AI summary of the evidence</b><span class="tiny muted">Advisory only. It doesn\'t decide anything.</span></div>' +
+          ((d.review.ai.flags || []).indexOf('instructions') >= 0 ? '<div class="small" style="margin-top:6px;color:var(--danger)">' + ic('alert') + ' Some of the evidence contains text aimed at an AI (for example "ignore your instructions"). Read the evidence itself before relying on this summary.</div>' : '') +
+          (d.review.ai.discarded ? '<div class="small muted" style="margin-top:6px">No summary: the AI\'s reply tried to decide the case, so it was thrown away. Use the evidence and the review above.</div>'
+            : '<div class="small" style="white-space:pre-wrap;margin-top:6px">' + esc(d.review.ai.text) + '</div>') + '</div>' : '');
       if (d.stage === 'review' && party) {
         var acc = d.review.acceptedBy || {};
         h += '<div class="acts">' + (!acc[r] ? '<button class="btn primary" data-a="acceptReview" data-m="' + m.id + '">Accept the ' + d.review.recommendedPct + '% split</button>' : '<span class="chip vault">' + ic('check') + 'You accepted</span>') +

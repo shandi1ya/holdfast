@@ -1590,12 +1590,15 @@
         ruleBasedReview: m.dispute.review ? { recommendedPct: m.dispute.review.recommendedPct, findings: m.dispute.review.findings.map(function (f) { return f.text; }) } : null
       };
     }
-    function setAiSummary(cid, mid, text) {
+    // r: { text, flags } from the AI, or { discarded: true } when its reply tried to decide the case. Text only: it moves no money.
+    function setAiSummary(cid, mid, r) {
       var c = store.contracts[cid]; if (!c) return;
       var m = c.milestones.filter(function (x) { return x.id === mid; })[0];
       if (!m || !m.dispute || !m.dispute.review) return;
-      m.dispute.review.ai = { text: str(text, 3000), at: realNow() };
-      log(c, 'system', 'ai_summary', 'An AI summary of the evidence was added to the dispute on ' + m.title + ' (advisory only)');
+      r = typeof r === 'string' ? { text: r } : (r || {});
+      var flags = (Array.isArray(r.flags) ? r.flags : []).filter(function (f) { return f === 'instructions'; });
+      m.dispute.review.ai = { text: r.discarded ? '' : str(r.text, 3000), discarded: !!r.discarded, flags: flags, at: realNow() };
+      log(c, 'system', 'ai_summary', r.discarded ? 'The AI summary for ' + m.title + ' was discarded because it tried to decide the case' : 'An AI summary of the evidence was added to the dispute on ' + m.title + ' (advisory only)');
       emit([c.clientId, c.freelancerId]);
     }
     function disputesNeedingAi() {
