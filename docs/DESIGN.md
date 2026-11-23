@@ -17,20 +17,20 @@
 
 ## Tokens
 
-**Colour (v4, "stamp paper")**
+**Colour (v5, "stone and saffron")**
 
-The earlier palette (blue buttons, cool grey page, navy-black dark mode) is the combination most generated sites and most fintech products share, so it said nothing about Holdfast. This one is drawn from the object the product replaces: the stamp paper an agreement is signed on, and the security printing on it. Pale green paper, dark green ink, a treasury-green frame, and marigold for money that is being held.
+v3 used the default blue every generated site and most fintech products share. v4 tried a green "stamp paper" palette, which didn't land. v5 keeps the one part that worked, saffron for money held in escrow, and puts it on quiet warm-stone neutrals, so the only bright colour on screen is the thing that matters.
 
 | Role | Light | Dark | Why |
 |---|---|---|---|
-| Page (paper) | `#EEF1EA` | `#0F1E18` | Pale green-grey paper. Dark mode is deep green, like a ledger cover, not navy or black |
-| Cards | `#FAFBF7` | `#16281F` | A lighter sheet on the paper |
-| Text (ink) | `#142019` | `#E8EEE7` | Green-black ink |
-| Frame: sidebar, banner, closing panel | treasury green `#163A2C` | `#0B1712` | Gives the app a firm frame and keeps the content area quiet |
-| Actions + money locked in escrow | marigold `#EFA00B` | `#F2B232` | The one bright colour. It marks the thing only Holdfast has: money that is locked. Used for fills only, with dark text on top |
-| Brand text and outlines | bronze `#7E4A00` | `#F6C866` | Marigold is too light to read as text on paper, so links, step numbers and selected outlines use this darker shade |
-| Paid / success | green `#1C7C45` | `#55C283` | Money that has been released |
-| Waiting on someone | ink blue `#2F5D8C` | `#7FB0E0` | Was amber; moved to blue so it can't be confused with the marigold of locked money |
+| Page | stone `#F1F0EC` | `#171513` | Warm grey, not cream and not cool blue-grey. Dark mode is warm charcoal, not navy-black |
+| Cards | `#FBFAF8` | `#201E1B` | A lighter sheet on the page |
+| Text | `#1D1B18` | `#EEEAE4` | Warm near-black |
+| Frame: sidebar, banner, closing panel | charcoal `#25221E` | `#100E0C` | A firm frame that keeps the content area calm |
+| Actions + money locked in escrow | saffron `#EFA00B` | `#F2B232` | The one bright colour. Fills only, with dark text on top |
+| Brand text and outlines | bronze `#7E4A00` | `#F6C866` | Saffron is too light to read as text, so links, step numbers and selected outlines use this |
+| Paid / success | green `#2E7D4F` | `#5FC48A` | Money that has been released |
+| Waiting on someone | ink blue `#3A5F8A` | `#84AEDB` | Kept apart from saffron so "waiting" never looks like "locked" |
 | Dispute / danger | red `#B42318` | `#F07A6E` | Standard error colour |
 
 Escrow strip states: striped marigold = locked, solid green = paid, dashed outline = not funded yet, striped red = frozen in dispute, blue underline = waiting for review. Pattern + icon + words, never colour alone. Locked (marigold) and paid (green) also differ strongly in lightness, so they stay distinct for red-green colour-blind users.
