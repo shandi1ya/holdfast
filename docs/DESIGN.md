@@ -43,8 +43,7 @@ Every text/background pairing was checked against WCAG AA: 4.5:1 for body text, 
 Theme: Light, Dark, or Match device (follows the phone/computer setting). Switch from the sidebar or Profile > Appearance.
 
 **Type**
-- Bricolage Grotesque (display): characterful, slightly condensed, for headings and money amounts
-- IBM Plex Sans (body/UI): engineered and calm, with tabular figures for amounts
+- Onest for everything: headings set heavy and tight, body and UI at regular weight, tabular figures for amounts
 - No all-caps labels, no monospace except for real hashes
 
 **Layout**
