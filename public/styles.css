@@ -143,7 +143,8 @@ body, .panel, .side, .ms, .btn, input, textarea, select { transition: background
 .side { position: sticky; top: 0; height: 100vh; padding: 20px 14px; background: var(--side); color: var(--side-text); display: flex; flex-direction: column; gap: 3px; border-right: 1px solid var(--side-line); }
 .brand { display: flex; align-items: center; gap: 10px; font-family: var(--display); font-weight: 700; font-size: 21px; letter-spacing: -0.02em; color: var(--ink); text-decoration: none; }
 .side .brand { color: var(--side-strong); padding: 2px 8px 20px; }
-.brand .mk { width: 30px; height: 30px; display: block; line-height: 0; }
+.brand .mk { height: 28px; display: block; line-height: 0; }
+[data-theme="dark"] .brand .mk svg { filter: brightness(1.5) saturate(.85); }
 .navi { display: flex; align-items: center; gap: 11px; padding: 9px 10px; border-radius: var(--r); color: var(--side-text); text-decoration: none; border: none; background: none; font: 500 14.5px var(--sans); cursor: pointer; width: 100%; text-align: left; }
 .navi:hover { background: var(--side-hover); color: var(--side-strong); }
 .navi.on { background: var(--side-active); color: var(--side-strong); box-shadow: inset 3px 0 0 var(--brand); }

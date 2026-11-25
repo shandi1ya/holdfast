@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/logo.svg" alt="" width="56" height="56">
+<img src="docs/logo.svg" alt="Holdfast logo" width="70" height="56">
 
 # Holdfast
 
