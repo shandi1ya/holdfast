@@ -22,6 +22,9 @@
     mode: null, token: null, local: null, localStore: null, flags: { demo: true, practiceMoney: true, maxFileMb: 1 },
     init: function () {
       var self = this;
+      // the static demo (Vercel) has no server: skip the check, which would only fail
+      var m = document.querySelector('meta[name="hf-mode"]');
+      if (m && m.getAttribute('content') === 'static') { this.startLocal(); this.token = Store.get('hf-token-local'); return Promise.resolve(); }
       return fetch('/api/health', { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (j) {
         if (j && j.app === 'holdfast') { self.mode = 'server'; self.google = !!j.google; self.flags = j; }
       }).catch(function () {}).then(function () {
@@ -94,6 +97,11 @@
   var $$ = function (s, el) { return Array.prototype.slice.call((el || document).querySelectorAll(s)); };
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
   function rs(n) { return '₹' + Number(n || 0).toLocaleString('en-IN'); }
+  // ₹15K, ₹1.5L: used where a full amount doesn't fit (narrow strip segments on phones)
+  function rsShort(n) {
+    try { return new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', notation: 'compact', maximumFractionDigits: 1 }).format(n || 0); } catch (e) { return rs(n); }
+  }
+  function amt(n) { return '<span class="amt"><span class="af">' + rs(n) + '</span><span class="ac">' + rsShort(n) + '</span></span>'; }
   function fmtDate(t) { return new Date(t).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }); }
   function fmtDay(t) { return new Date(t).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }); }
   function left(ms) {
@@ -280,7 +288,7 @@
     var total = c.milestones.reduce(function (s, m) { return s + m.amount; }, 0) || 1;
     var segs = c.milestones.map(function (m) {
       var s = seg(m), grow = Math.max(m.amount / total, 0.06);
-      var inner = size === 'lg' ? (s[2] ? ic(s[2]) : '') + '<span class="amt">' + rs(m.amount) + '</span>' : '';
+      var inner = size === 'lg' ? (s[2] ? ic(s[2]) : '') + amt(m.amount) : '';
       return '<div class="seg ' + s[0] + '" style="flex:' + grow + '" data-seg="' + m.id + '" title="' + esc(m.title + ': ' + s[1] + ', ' + rs(m.amount)) + '"' +
         (size === 'lg' ? ' role="button" tabindex="0" aria-label="' + esc(m.title + ', ' + s[1] + ', ' + rs(m.amount)) + '"' : '') + '>' + inner + '</div>';
     }).join('');
@@ -311,7 +319,7 @@
     if (r.isNew) return '<span class="trust"><span class="score mid">New</span>No history yet</span>';
     var cls = r.score >= 75 ? '' : r.score >= 50 ? 'mid' : 'low', bits = [];
     if (u.role === 'freelancer') {
-      if (r.onTimeRate != null) bits.push(r.onTimeRate + '% on time');
+      if (r.onTimeRate != null) bits.push(r.delivered < 5 && r.onTime != null ? r.onTime + ' of ' + r.delivered + ' on time' : r.onTimeRate + '% on time');
       bits.push(r.completed + ' completed');
       if (r.abandonments) bits.push(r.abandonments + ' abandoned');
     } else {
@@ -334,7 +342,8 @@
       '<form class="mbody">' + (opts.body || '') + '<div class="merr" aria-live="assertive"></div></form>' +
       '<div class="mf"><button type="button" class="btn quiet" data-x>' + (opts.confirm ? 'Cancel' : 'Close') + '</button>' +
       (opts.confirm ? '<button type="button" class="btn ' + (opts.danger ? 'danger' : 'primary') + '" data-ok>' + esc(opts.confirm) + '</button>' : '') + '</div></div></div>';
-    var close = function () { root.innerHTML = ''; document.removeEventListener('keydown', onKey); if (prevFocus && prevFocus.focus) prevFocus.focus(); };
+    var release = holdFocus($('.modal', root));
+    var close = function () { root.innerHTML = ''; document.removeEventListener('keydown', onKey); release(); if (prevFocus && prevFocus.focus && document.contains(prevFocus)) prevFocus.focus(); };
     var onKey = function (e) { if (e.key === 'Escape') close(); };
     document.addEventListener('keydown', onKey);
     $('[data-x]', root).onclick = close;
@@ -353,8 +362,28 @@
       });
     };
     if (opts.onOpen) opts.onOpen(form);
-    var f1 = $('input:not([type=hidden]):not([type=checkbox]):not([type=radio]):not([type=range]):not([type=file]), textarea', form);
+    // first field the person can see (some dialogs hide fields until a choice is made)
+    var f1 = $$('input:not([type=hidden]):not([type=checkbox]):not([type=radio]):not([type=range]):not([type=file]), select, textarea', form).filter(function (el) { return el.offsetParent !== null; })[0];
     (f1 || ok || $('[data-x]', root)).focus();
+  }
+  // While a dialog or panel is open: the rest of the page can't be reached with Tab or a screen reader,
+  // and Tab wraps around inside the dialog. Returns the function that undoes it.
+  function holdFocus(box) {
+    var behind = ['#app', '#banner', '#cookiebar', '.skip'].map(function (q) { return $(q); }).filter(function (el) { return el && !el.contains(box); });
+    behind.forEach(function (el) { el.setAttribute('inert', ''); el.setAttribute('aria-hidden', 'true'); });
+    var wrap = function (e) {
+      if (e.key !== 'Tab' || !document.contains(box)) return;
+      var f = $$('a[href], button:not([disabled]), input:not([disabled]):not([type=hidden]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])', box).filter(function (el) { return el.offsetParent !== null; });
+      if (!f.length) return;
+      var firstEl = f[0], lastEl = f[f.length - 1];
+      if (e.shiftKey && (document.activeElement === firstEl || !box.contains(document.activeElement))) { e.preventDefault(); lastEl.focus(); }
+      else if (!e.shiftKey && (document.activeElement === lastEl || !box.contains(document.activeElement))) { e.preventDefault(); firstEl.focus(); }
+    };
+    document.addEventListener('keydown', wrap);
+    return function () {
+      document.removeEventListener('keydown', wrap);
+      behind.forEach(function (el) { el.removeAttribute('inert'); el.removeAttribute('aria-hidden'); });
+    };
   }
   // a short "where the money goes" block for confirm dialogs (radical transparency)
   function moves(lines) {
@@ -441,7 +470,7 @@
 
   function renderBanner() {
     $('#banner').innerHTML = Api.mode === 'local'
-      ? '<div class="demo"><span>Demo mode: everything runs in your browser and is saved only here. No real money moves.</span><button data-reset>Reset demo</button></div>' : '';
+      ? '<div class="demo"><span>Demo mode: saved only in this browser. No real money moves.</span><button data-reset>Reset demo</button></div>' : '';
     var b = $('[data-reset]');
     if (b) b.onclick = function () {
       modal({ title: 'Reset the demo?', confirm: 'Erase demo data', danger: true, body: '<p>All contracts, wallets and accounts in this browser go back to the starting state.</p>', onConfirm: function () { Api.resetLocal(); } });
@@ -456,7 +485,7 @@
     var m = S.me, u = m.user, off = m.clockOffsetDays;
     var flags = m.flags || Api.flags, isDemo = flags.demo && /@demo\.in$/.test(u.email);
     $('#app').innerHTML = '<div class="shell"><aside class="side" aria-label="Main">' +
-      '<a class="brand" href="#"><span class="mk">' + MARK + '</span>Holdfast</a>' +
+      '<a class="brand" href="#"><span class="mk">' + MARK + '</span><span class="bt">Holdfast</span></a>' +
       '<a class="navi ' + (view === 'home' || view === 'contract' ? 'on' : '') + '" href="#">' + ic('home') + '<span class="lbl">Contracts</span></a>' +
       '<a class="navi ' + (view === 'wallet' ? 'on' : '') + '" href="#wallet">' + ic('wallet') + '<span class="lbl">Wallet</span></a>' +
       '<a class="navi ' + (view === 'profile' ? 'on' : '') + '" href="#profile">' + ic('user') + '<span class="lbl">Profile</span></a>' +
@@ -507,12 +536,18 @@
   function openDrawer() {
     var list = S.me.notifications;
     var root = document.createElement('div');
-    root.innerHTML = '<div class="drawer-bg"></div><aside class="drawer" role="dialog" aria-label="Notifications"><div class="hd"><h2>Notifications</h2><button class="btn quiet sm" data-close aria-label="Close">' + ic('x') + '</button></div><div class="bd">' +
+    var opener = document.activeElement;
+    root.innerHTML = '<div class="drawer-bg"></div><aside class="drawer" role="dialog" aria-modal="true" aria-label="Notifications"><div class="hd"><h2>Notifications</h2><button class="btn quiet sm" data-close aria-label="Close">' + ic('x') + '</button></div><div class="bd">' +
       (list.length ? list.map(function (n) {
         return '<button class="note ' + (n.read ? '' : 'unread') + '" data-c="' + esc(n.contractId || '') + '">' + esc(n.text) + '<div class="when">' + fmtDate(n.at) + '</div></button>';
       }).join('') : '<p class="muted" style="padding:20px">Nothing yet. Updates about your contracts appear here.</p>') + '</div></aside>';
     document.body.appendChild(root);
-    var close = function () { root.remove(); document.removeEventListener('keydown', key); };
+    var release = holdFocus($('.drawer', root));
+    var close = function () {
+      root.remove(); document.removeEventListener('keydown', key); release();
+      var back = opener && document.contains(opener) ? opener : $('[data-notif]');
+      if (back && back.focus) back.focus();
+    };
     var key = function (e) { if (e.key === 'Escape') close(); };
     document.addEventListener('keydown', key);
     $('.drawer-bg', root).onclick = close;
@@ -613,7 +648,7 @@
       '<ul class="assure">' + ['No advance payments', 'Auto-release if the client goes silent', 'A deposit protects the client'].map(function (x) { return '<li>' + tick + x + '</li>'; }).join('') + '</ul></div>' +
       '<div class="hvisual" aria-label="Animated example of a Holdfast contract"><div class="appwin"><div class="appwin-top"><div><b>Portfolio website</b><span class="muted small">Riya hires Arjun</span></div><span class="money">₹55,000</span></div>' +
       '<div class="strip lg" id="hs">' + [['Design', 15000], ['Build', 30000], ['Launch', 10000]].map(function (x, i) {
-        return '<div class="seg s-unfunded" style="flex:' + x[1] + '" data-i="' + i + '"><span class="amt">' + rs(x[1]) + '</span></div>';
+        return '<div class="seg s-unfunded" style="flex:' + x[1] + '" data-i="' + i + '">' + amt(x[1]) + '</div>';
       }).join('') + '</div>' +
       '<div class="strip-labels"><div style="flex:15000"><b>Design</b></div><div style="flex:30000"><b>Build</b></div><div style="flex:10000"><b>Launch</b></div></div>' +
       '<div class="cap" aria-live="polite"><span id="hcap">Riya hires Arjun for a ₹55,000 website, in three milestones.</span></div>' +
@@ -844,9 +879,9 @@
     $('#app').innerHTML = navbar(which) + '<main class="authpage"><div class="authgrid">' +
       '<div class="authside"><h1>' + (mode === 'login' ? 'Welcome back' : 'Create your account') + '</h1>' +
       '<p class="lede">' + (mode === 'login' ? (Api.flags.demo ? 'Log in to see your contracts, or jump straight in with a demo account.' : 'Log in to see your contracts.') : 'Pick how you\'ll use Holdfast. You can create both a client and a freelancer account with different emails.') + '</p>' +
-      (Api.flags.demo ? '<div class="tryit"><h3>Fastest way to try it</h3><ol class="small"><li>Log in as <b>Riya</b> (client) and create a contract for Arjun.</li><li>Switch to <b>Arjun</b> from the account menu and accept it.</li><li>Fund, submit, approve, or dispute, and move the clock forward to see what happens when someone goes quiet.</li></ol></div>'
-        : '<div class="tryit"><h3>What you get</h3><ol class="small"><li>Each milestone is paid into escrow before work starts.</li><li>Money is released when the work is approved, or automatically if the client goes silent.</li><li>Disputes are settled step by step, with every point shown.</li></ol></div>') + '</div>' +
-      '<div class="auth"><div class="seg-tabs" role="tablist"><a role="tab" class="' + (mode === 'login' ? 'on' : '') + '" href="#login">Log in</a><a role="tab" class="' + (mode === 'register' ? 'on' : '') + '" href="#signup">Create account</a></div>' +
+      (Api.flags.demo ? '<div class="tryit"><h2 class="h3">Fastest way to try it</h2><ol class="small"><li>Log in as <b>Riya</b> (client) and create a contract for Arjun.</li><li>Switch to <b>Arjun</b> from the account menu and accept it.</li><li>Fund, submit, approve, or dispute, and move the clock forward to see what happens when someone goes quiet.</li></ol></div>'
+        : '<div class="tryit"><h2 class="h3">What you get</h2><ol class="small"><li>Each milestone is paid into escrow before work starts.</li><li>Money is released when the work is approved, or automatically if the client goes silent.</li><li>Disputes are settled step by step, with every point shown.</li></ol></div>') + '</div>' +
+      '<div class="auth"><nav class="seg-tabs" aria-label="Log in or create an account"><a class="' + (mode === 'login' ? 'on' : '') + '" href="#login"' + (mode === 'login' ? ' aria-current="page"' : '') + '>Log in</a><a class="' + (mode === 'register' ? 'on' : '') + '" href="#signup"' + (mode === 'register' ? ' aria-current="page"' : '') + '>Create account</a></nav>' +
       googleButton() + '<div class="divider">or with email</div>' +
       '<form id="authform" novalidate>' + (mode === 'register'
         ? '<div class="field"><label for="a-name">Your name</label><input id="a-name" name="name" autocomplete="name"></div>' +
@@ -1178,7 +1213,7 @@
         : '<div class="crumbs"><a href="#">Contracts</a> / ' + esc(c.title) + '</div>') +
       '<div class="row between"><h1>' + esc(c.title) + '</h1>' + cchip(c.status) + '</div>' +
       (c.description ? '<p class="muted" style="margin:8px 0 0;max-width:70ch">' + esc(c.description) + '</p>' : '') +
-      '<div class="top-grid"><div class="panel"><div class="row between" style="margin-bottom:14px"><h3>Where the money is</h3><span class="money" style="font-size:20px">' + rs(c.total) + '</span></div>' +
+      '<div class="top-grid"><div class="panel"><div class="row between" style="margin-bottom:14px"><h2 class="h3">Where the money is</h2><span class="money" style="font-size:20px">' + rs(c.total) + '</span></div>' +
       strip(c, 'lg', { labels: true }) + moneyKey(c) + '</div>' +
       '<div class="nextp ' + (main ? '' : 'calm-ink') + '"><div class="lbl">' + (main ? 'Your next step' : 'Status') + '</div><div class="msg">' + esc(lead.text) + '</div>' +
       (main && main.cta ? '<button class="btn primary" data-lead>' + esc(main.cta) + '</button>' : '') +
@@ -1573,10 +1608,14 @@
       var rest = c.milestones.filter(function (x) { return x.status === 'unfunded'; }).reduce(function (s, x) { return s + x.amount; }, 0);
       var fee = Math.round(rest * c.terms.cancelFeePct / 100);
       modal({
-        title: 'Approve "' + m.title + '"?', confirm: 'Confirm',
+        title: 'Approve "' + m.title + '"?', confirm: 'Fund ' + rs(next.amount) + ' and release',
         sub: 'A payment is released only once the next milestone is funded. That way the freelancer never keeps working unpaid.',
         body: '<label class="choice"><input type="radio" name="opt" value="next" checked><div><b>Fund "' + esc(next.title) + '" and release this payment</b><div class="small muted">' + rs(next.amount) + ' from your wallet into escrow, and ' + rs(m.amount) + ' to the freelancer. Your wallet has ' + rs(S.me.user.wallet) + '.</div></div></label>' +
           '<label class="choice"><input type="radio" name="opt" value="end"><div><b>Release this payment and end the contract</b><div class="small muted">The remaining milestones are cancelled. The agreed fee is ' + rs(fee) + ' (' + c.terms.cancelFeePct + '% of ' + rs(rest) + ').</div></div></label>',
+        onOpen: function (f) {
+          var ok = $('#modal-root [data-ok]');
+          $$('input[name=opt]', f).forEach(function (r) { r.onchange = function () { ok.textContent = r.value === 'end' ? 'Release and end the contract' : 'Fund ' + rs(next.amount) + ' and release'; }; });
+        },
         onConfirm: function (f) {
           var v = $('input[name=opt]:checked', f).value;
           return doAction(c, { action: 'approve', milestoneId: m.id, fundNext: v === 'next', endAfter: v === 'end' }, 'Approved and released ' + rs(m.amount));
@@ -1730,7 +1769,7 @@
         '<p class="small muted" style="margin:10px 0 0;max-width:60ch">' + (w.practiceMoney ? 'This is practice money. No real money moves yet. When payments launch, a licensed escrow partner will hold the money, not Holdfast.' : 'Card and bank payments are being connected. Until then, balances here can\'t be topped up or withdrawn.') + '</p></div>' +
         (w.practiceMoney ? '<div class="panel"><form id="topup"><label for="tu">Add practice money</label><div class="row" style="flex-wrap:nowrap"><div class="unit" style="flex:1"><input id="tu" name="amount" type="number" min="1" placeholder="5000"><span>₹</span></div><button class="btn primary">Add</button></div></form></div>' : '<div class="panel"><h3>Payments</h3><p class="small muted" style="margin:6px 0 0">Adding and withdrawing money will appear here once the payment partner is live.</p></div>') + '</div>' +
         '<div class="sec"><h2>History</h2></div><div class="panel" style="padding:4px 8px">' +
-        (w.txns.length ? '<table class="t"><thead><tr><th>Date</th><th>What happened</th><th style="text-align:right">Amount</th><th style="text-align:right">Balance</th></tr></thead><tbody>' +
+        (w.txns.length ? '<table class="t stack-sm"><caption class="sr">Wallet history</caption><thead><tr><th>Date</th><th>What happened</th><th style="text-align:right">Amount</th><th style="text-align:right">Balance</th></tr></thead><tbody>' +
           w.txns.map(function (t) {
             return '<tr><td class="muted small" style="white-space:nowrap">' + fmtDate(t.at) + '</td><td>' + (t.contractId ? '<a href="#c-' + t.contractId + '">' + esc(t.reason) + '</a>' : esc(t.reason)) + '</td>' +
               '<td class="num ' + (t.amount >= 0 ? 'pos' : 'neg') + '" style="text-align:right;white-space:nowrap">' + (t.amount >= 0 ? '+' : '−') + rs(Math.abs(t.amount)) + '</td><td class="num muted" style="text-align:right">' + rs(t.balance) + '</td></tr>';
@@ -1963,10 +2002,10 @@
         var total30 = d.days.reduce(function (n, x) { return n + x.total; }, 0);
         body = '<p class="small muted" style="margin-top:0">' + (Api.mode === 'local' ? 'The browser demo doesn\'t count visits. The full version counts them here.'
           : 'Page visits from people who chose "Allow" on the cookie notice. Nothing about the visitor is stored, only the page and the day. Counts are kept for ' + d.keptDays + ' days, and each day runs on UTC time.') + '</p>' +
-          (total30 ? '<table class="vtable"><caption class="sr">Visits per day, last 30 days</caption><thead><tr><th scope="col">Day</th><th scope="col">Visits</th><th scope="col">Most opened</th></tr></thead><tbody>' + d.days.map(function (x) {
+          (total30 ? '<div class="tscroll"><table class="vtable"><caption class="sr">Visits per day, last 30 days</caption><thead><tr><th scope="col">Day</th><th scope="col">Visits</th><th scope="col">Most opened</th></tr></thead><tbody>' + d.days.map(function (x) {
             var top = Object.keys(x.pages).sort(function (a, b) { return x.pages[b] - x.pages[a]; }).slice(0, 3).map(function (k) { return esc(k) + ' ' + x.pages[k]; }).join(', ');
             return '<tr><th scope="row">' + fmtDay(Date.parse(x.day + 'T12:00:00Z')) + '</th><td>' + (x.total ? '<span class="vbar" style="width:' + Math.round(x.total / most * 120) + 'px"></span>' : '') + x.total + '</td><td class="muted">' + (top || 'None') + '</td></tr>';
-          }).join('') + '</tbody></table>' : '<p class="muted">No visits counted in the last 30 days.</p>');
+          }).join('') + '</tbody></table></div>' : '<p class="muted">No visits counted in the last 30 days.</p>');
       }
       if (tab === 'disputes') body = d.disputes.length ? d.disputes.map(function (x) {
         return '<div class="arow"><div><b>' + esc(x.contractTitle) + '</b>, ' + esc(x.milestone) + ' <span class="money">' + rs(x.amount) + '</span> <span class="chip ' + (x.stage === 'resolved' ? 'paid' : 'danger') + '">' + x.stage + '</span>' +
@@ -2008,6 +2047,13 @@
 
   /* ---------------- start ---------------- */
   window.addEventListener('hashchange', route);
+  document.addEventListener('click', function (e) {
+    var t = e.target && e.target.closest ? e.target.closest('[data-skip]') : null;
+    if (!t) return;
+    e.preventDefault();
+    var main = $('main');
+    if (main) { main.setAttribute('tabindex', '-1'); main.focus(); }
+  });
   Api.init().then(function () { renderBanner(); route(); });
   // keep clocks fresh while the page is open
   setInterval(softRefresh, 60000);

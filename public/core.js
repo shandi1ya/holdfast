@@ -386,7 +386,7 @@
           });
         });
         r.onTimeRate = submitted ? Math.round(onTime / submitted * 100) : null;
-        r.abandonments = abandons; r.disputes = disputes; r.disputesLost = lost; r.earned = earned; r.delivered = submitted;
+        r.abandonments = abandons; r.disputes = disputes; r.disputesLost = lost; r.earned = earned; r.delivered = submitted; r.onTime = onTime;
         r.isNew = !submitted && !abandons && !r.completed;
         var s = 70 + Math.min(25, r.completed * 5) - abandons * 25 - lost * 10;
         if (r.onTimeRate != null) s += (r.onTimeRate - 50) / 5;
