@@ -33,7 +33,7 @@ const siteUrl = env.SITE_URL
   || (env.VERCEL_PROJECT_PRODUCTION_URL ? 'https://' + env.VERCEL_PROJECT_PRODUCTION_URL : '')
   || (env.VERCEL_URL ? 'https://' + env.VERCEL_URL : '');
 const analytics = env.ANALYTICS !== undefined ? env.ANALYTICS : (env.VERCEL ? 'vercel' : 'off');
-const vars = site.siteVars({ siteUrl, analytics, contactEmail: env.CONTACT_EMAIL, googleClientId: env.GOOGLE_CLIENT_ID });
+const vars = site.siteVars({ siteUrl, analytics, contactEmail: env.CONTACT_EMAIL, googleClientId: env.GOOGLE_CLIENT_ID, mode: 'static' });
 
 fs.rmSync(OUT, { recursive: true, force: true });
 fs.cpSync(SRC, OUT, { recursive: true });
