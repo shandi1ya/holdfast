@@ -10,11 +10,22 @@
 ![Node.js 22+](https://img.shields.io/badge/node-%E2%89%A522.5-002FA7)
 ![Dependencies: none](https://img.shields.io/badge/dependencies-0-2E7D4F)
 
-[Run it locally](#run-it-locally) · [Deploy](docs/DEPLOY.md) · [API](docs/API.md) · [Security](.github/SECURITY.md)
+[Open the browser demo](https://holdfast-escrow.vercel.app) · [Run it locally](#run-it-locally) · [Deploy](docs/DEPLOY.md) · [API](docs/API.md) · [Security](.github/SECURITY.md)
 
 <img src="docs/screenshots/home.png" alt="Holdfast home page: a milestone strip showing money locked in escrow for the first milestone" width="860">
 
 </div>
+
+The public demo stores changes in your browser and uses simulated payments.
+
+<details>
+<summary><strong>Try a missed review deadline</strong></summary>
+
+Open the [demo](https://holdfast-escrow.vercel.app) and choose a demo account. Find a submitted milestone awaiting review. Use the demo clock to advance past the review deadline, then check the milestone status and payment history.
+
+[More scenarios](docs/SETUP.md) · [Test suite](tests/)
+
+</details>
 
 ## The problem
 
