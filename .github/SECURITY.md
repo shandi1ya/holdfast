@@ -1,6 +1,6 @@
 # Holdfast security checklist
 
-Run `npm run security` to go through this whole list automatically. After you publish, run `npm run security -- --live https://your-address` to check the live site from the outside as well.
+Run `npm run security` for automated checks. Verify real Google configuration, backups, launch controls and hosting separately. After you publish, run `npm run security -- --live https://your-address` to check the live site from the outside as well.
 
 | Checklist item | How Holdfast handles it | Checked by |
 |---|---|---|
@@ -14,10 +14,10 @@ Run `npm run security` to go through this whole list automatically. After you pu
 | **HTTPS everywhere** | With an `https://` PUBLIC_URL: Secure cookies, HSTS for a year, plain-http visitors redirected (behind a proxy), and email sent only over encrypted SMTP. | `tests/api.test.js`, `--live` check |
 | **Hash passwords** | scrypt with a unique random salt per person (stronger settings: N=32768). Older hashes upgrade automatically at the next login. Comparisons run in constant time, and an unknown email takes as long as a known one. Session and email-link tokens are stored only as SHA-256 hashes. | `tests/security.test.js` |
 | **Lock the database** | SQLite file, uploads, backups and logs are readable only by the account running Holdfast (umask 077, chmod 600/700). The database is never served to browsers, and all SQL uses fixed statements with no user input. | `scripts/security-check.js` |
-| **Daily backups** | One database backup at start-up and every day, each re-opened to prove it's restorable (`PRAGMA integrity_check`). The last 14 are kept, and new uploads are copied alongside. Copy `data/backups` off the server regularly. | `scripts/security-check.js` |
-| **Update packages** | Holdfast uses no third-party packages (nothing to go out of date), only Node.js itself, which must be version 22 or newer. Install Node's LTS patches as they come out, or rebuild the Docker image monthly. | `scripts/security-check.js` |
+| **Daily backups** | One database backup at start-up and every day, with SQLite integrity and attachment checksum checks. Set up encrypted off-site copies and perform a full recovery drill using [the deployment guide](../docs/DEPLOY.md#looking-after-it). | `scripts/security-check.js` |
+| **Update packages** | Holdfast uses no third-party packages (nothing to go out of date), only Node.js itself, which must be version 22.16 or newer. Install Node's LTS patches as they come out, or rebuild the Docker image monthly. | `scripts/security-check.js` |
 | **Full security check** | `scripts/security-check.js` runs all the checks above plus every test suite (code, features, Google, attacks, live server). | — |
-| ~~Debug mode~~ (off) | Demo mode (demo accounts, demo clock, on-screen mailbox) turns **off by itself** when PUBLIC_URL is a real address. Its endpoints answer 404 when it's off. | `tests/security.test.js`, `--live` check |
+| ~~Debug mode~~ (off) | Demo mode (demo accounts, demo clock, on-screen mailbox) is rejected on public backends. Only explicitly static builds use local browser storage. Its endpoints answer 404 when it's off. | `tests/security.test.js`, `--live` check |
 | ~~Error details~~ (hidden) | Visitors only ever see "Something went wrong on our side". Details go to the private log (and optional Slack/Discord alert). No stack traces, file paths or version banners. | `tests/security.test.js`, `--live` check |
 | ~~Unused code~~ (removed) | The check flags any function nothing uses. Leftover styles were removed and no test-only routes ship outside demo mode. | `scripts/security-check.js` |
 
@@ -29,7 +29,7 @@ Run `npm run security` to go through this whole list automatically. After you pu
 
 ## What a hacker tries first
 
-A second checklist, from a video on the 14 things attackers try on AI-built apps. Each one is attempted for real in `tests/hacker.test.js`, which runs with `npm test` on every push.
+A second checklist, from a video on the 14 things attackers try on AI-built apps. Each one is attempted for real in `tests/hacker.test.js`, which runs with `npm test` on main pushes and pull requests.
 
 | Attack | Why it fails on Holdfast |
 |---|---|

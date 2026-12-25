@@ -5,7 +5,7 @@
  */
 const fs = require('fs');
 const path = require('path');
-const { spawnSync } = require('child_process');
+const { spawnSync, execFile } = require('child_process');
 
 const KINDS = {
   png: { type: 'image/png', test: (b) => b.slice(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) },
@@ -27,14 +27,39 @@ const OFFICE = { docx: 'application/vnd.openxmlformats-officedocument.wordproces
 
 function isUtf8(b) { try { new TextDecoder('utf-8', { fatal: true }).decode(b); return true; } catch (e) { return false; } }
 
-function createFileStore(dir, log) {
+function createFileStore(dir, log, policy = 'auto', run = execFile) {
   fs.mkdirSync(dir, { recursive: true });
-  const clam = process.env.VIRUS_SCAN === 'off' ? null : ['clamdscan', 'clamscan'].find((bin) => { try { return spawnSync(bin, ['--version']).status === 0; } catch (e) { return false; } }) || null;
+  const clam = ['off', 'disabled-uploads'].includes(policy) ? null : ['clamdscan', 'clamscan'].find((bin) => { try { return spawnSync(bin, ['--version'], { timeout: 3000 }).status === 0; } catch (e) { return false; } }) || null;
   if (clam) log('info', 'Virus scanning uploads with ' + clam);
   const safeId = (id) => String(id).replace(/[^a-z0-9]/gi, '');
+  let active = 0;
+  const enabled = policy !== 'disabled-uploads' && (policy !== 'required' || !!clam);
+  if (!enabled) log('warn', 'New uploads disabled until a scanner is available and enabled');
   return {
-    scanner: clam,
-    put(id, base64, name) {
+    scanner: clam, enabled,
+    async inspect(data) {
+      if (!enabled || active >= 2) return false;
+      if (!clam) return true;
+      active++;
+      let temp;
+      try {
+        temp = await fs.promises.mkdtemp(path.join(dir, '.scan-'));
+        const file = path.join(temp, 'upload');
+        await fs.promises.writeFile(file, Buffer.from(data, 'base64'), { mode: 0o600 });
+        const args = ['--no-summary', file];
+        if (clam === 'clamdscan') args.unshift('--stream');
+        await new Promise((resolve, reject) => run(clam, args, { timeout: 30000 }, err => err ? reject(err) : resolve()));
+        return true;
+      } catch (err) {
+        log(err.code === 1 ? 'warn' : 'error', 'Upload scan failed');
+        return false;
+      } finally {
+        active--;
+        if (temp) await fs.promises.rm(temp, { force: true, recursive: true });
+      }
+    },
+    put(id, base64, name, inspected) {
+      if (!enabled || (clam && inspected !== base64)) return { ok: false, error: 'Upload scan unavailable' };
       const ext = (String(name).split('.').pop() || '').toLowerCase();
       const kind = EXT[ext];
       if (!kind) return { ok: false, error: 'Files of type .' + ext + ' aren\'t allowed. Use images, PDFs, ZIP, Office documents, text or MP4.' };
@@ -43,10 +68,6 @@ function createFileStore(dir, log) {
       if (!KINDS[kind].test(buf)) return { ok: false, error: 'The file\'s contents don\'t match its .' + ext + ' name' };
       const file = path.join(dir, safeId(id));
       fs.writeFileSync(file, buf, { mode: 0o600 });
-      if (clam) {
-        const r = spawnSync(clam, ['--no-summary', file], { timeout: 60000 });
-        if (r.status === 1) { fs.unlinkSync(file); log('warn', 'Blocked an infected upload', { name }); return { ok: false, error: 'This file failed the virus scan and was not saved' }; }
-      }
       return { ok: true, type: OFFICE[ext] || KINDS[kind].type };
     },
     path(id) { const f = path.join(dir, safeId(id)); return fs.existsSync(f) ? f : null; },

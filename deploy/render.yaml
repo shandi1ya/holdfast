@@ -17,7 +17,15 @@ services:
       sizeGB: 1
     envVars:
       - key: NODE_VERSION
-        value: "22"
+        value: "24"
+      - key: NODE_ENV
+        value: production
+      - key: DEMO_MODE
+        value: "false"
+      - key: VIRUS_SCAN
+        value: required
+      - key: TRUST_PROXY
+        value: "1"
       - key: DATA_DIR
         value: /var/data
       - key: PRACTICE_MONEY

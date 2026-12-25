@@ -13,7 +13,7 @@
  *   and keeps anonymous visit counts for the admin console
  *
  * Every setting lives in a .env file — see .env.example and docs/DEPLOY.md.
- * Uses only what comes with Node.js 22+ — nothing to install.
+ * Uses only what comes with Node.js 22.16+ — nothing to install.
  */
 const http = require('http');
 const https = require('https');
@@ -47,35 +47,37 @@ loadEnv(process.env.ENV_FILE || path.join(ROOT, '.env'));
 const env = process.env;
 const bool = (v, d) => (v === undefined || v === '' ? d : /^(1|true|yes|on)$/i.test(v));
 // On Render or Railway, use the address the host gives the site when PUBLIC_URL isn't set.
-const ON_PAAS = !!(env.RENDER || env.RAILWAY_ENVIRONMENT);
-const PUBLIC_URL = env.PUBLIC_URL || env.RENDER_EXTERNAL_URL || (env.RAILWAY_PUBLIC_DOMAIN ? 'https://' + env.RAILWAY_PUBLIC_DOMAIN : '');
+const { deployment, hasSpace } = require('./deployment.js');
+const runtime = deployment(env);
+const PUBLIC_URL = runtime.url;
 
 const CFG = {
   port: Number(env.PORT) || 3000,
-  host: env.HOST || '0.0.0.0',
+  host: runtime.host,
   dataDir: path.resolve(env.DATA_DIR || path.join(ROOT, 'data')),
-  // Demo mode (demo accounts, demo clock, on-screen mailbox) is on by default only on your own computer.
-  // Online (PUBLIC_URL set to a real address) it is off unless you turn it on.
-  demo: bool(env.DEMO_MODE, !PUBLIC_URL || /^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/.test(PUBLIC_URL)),
+  demo: runtime.demo,
   practiceMoney: bool(env.PRACTICE_MONEY, true),
   adminEmails: (env.ADMIN_EMAILS || '').split(',').map((s) => s.trim()).filter(Boolean),
-  trustProxy: bool(env.TRUST_PROXY, ON_PAAS),
-  maxUploadMb: Number(env.MAX_UPLOAD_MB) || 10,
-  backupKeep: Number(env.BACKUP_KEEP) || 14,
+  trustProxy: runtime.hops > 0,
+  maxUploadMb: runtime.maxUploadMb,
+  backupKeep: runtime.backupKeep,
   certFile: env.HTTPS_CERT_FILE || '', keyFile: env.HTTPS_KEY_FILE || '',
-  googleId: env.GOOGLE_CLIENT_ID || '', googleSecret: env.GOOGLE_CLIENT_SECRET || '',
+  googleId: (env.GOOGLE_CLIENT_ID || '').trim(), googleSecret: (env.GOOGLE_CLIENT_SECRET || '').trim(),
   smtp: {
     host: env.SMTP_HOST || '', port: Number(env.SMTP_PORT) || (bool(env.SMTP_SECURE, false) ? 465 : 587),
     secure: bool(env.SMTP_SECURE, Number(env.SMTP_PORT) === 465), user: env.SMTP_USER || '', pass: env.SMTP_PASS || '',
     from: env.MAIL_FROM || ('Holdfast <' + (env.SMTP_USER || 'no-reply@localhost') + '>'), allowPlain: bool(env.SMTP_ALLOW_PLAIN, false)
   },
-  aiKey: env.ANTHROPIC_API_KEY || '', aiModel: env.ANTHROPIC_MODEL || 'claude-sonnet-5-5',
+  aiKey: env.AI_SUMMARIES === 'true' ? (env.ANTHROPIC_API_KEY || '') : '', aiModel: env.ANTHROPIC_MODEL || 'claude-sonnet-5-5',
   alertWebhook: env.ALERT_WEBHOOK_URL || ''
 };
 const HTTPS_ON = !!(CFG.certFile && CFG.keyFile);
 CFG.publicUrl = (PUBLIC_URL || (HTTPS_ON ? 'https' : 'http') + '://localhost:' + CFG.port).replace(/\/$/, '');
 const SECURE_COOKIE = CFG.publicUrl.startsWith('https://');
 const PUBLIC_ORIGIN = new URL(CFG.publicUrl).origin;
+if (!!CFG.googleId !== !!CFG.googleSecret || (CFG.googleId && !site.validGoogleId(CFG.googleId))) {
+  throw new Error('Backend Google sign-in requires a valid Web client ID and matching secret');
+}
 const GOOGLE_ON = !!(CFG.googleId && CFG.googleSecret);
 const REDIRECT_URI = CFG.publicUrl + '/auth/google/callback';
 const PUBLIC_DIR = path.join(ROOT, 'public');
@@ -83,20 +85,34 @@ const MAX_BODY = Math.ceil(CFG.maxUploadMb * 1024 * 1024 * 1.4) + 64 * 1024; // 
 const COOKIE = SECURE_COOKIE ? '__Host-hf_session' : 'hf_session';
 const OAUTH_COOKIE = SECURE_COOKIE ? '__Host-hf_oauth' : 'hf_oauth';   // ties a Google sign-in to the browser that started it
 // How many proxies of our own sit in front (TRUST_PROXY=2 for two). "true" means one.
-const PROXY_HOPS = /^[1-9]$/.test(String(env.TRUST_PROXY || '')) ? Number(env.TRUST_PROXY) : 1;
+const PROXY_HOPS = runtime.hops;
 const MAX_JSON = 200 * 1024; // forms are small; only file uploads may be bigger
 
 /* ---------- start-up safety checks ---------- */
-const NODE_MAJOR = Number(process.versions.node.split('.')[0]);
-if (NODE_MAJOR < 22) { console.error('Holdfast needs Node.js 22 or newer (you have ' + process.version + '). Download the LTS version from https://nodejs.org'); process.exit(1); }
-try { fs.mkdirSync(CFG.dataDir, { recursive: true, mode: 0o700 }); fs.chmodSync(CFG.dataDir, 0o700); } catch (e) { /* reported when the database opens */ }
+const [NODE_MAJOR, NODE_MINOR] = process.versions.node.split('.').map(Number);
+if (NODE_MAJOR < 22 || (NODE_MAJOR === 22 && NODE_MINOR < 16)) { console.error('Holdfast needs Node.js 22.16 or newer (you have ' + process.version + '). Download the LTS version from https://nodejs.org'); process.exit(1); }
+if (env.HOLDFAST_CONTAINER && !fs.readFileSync('/proc/self/mountinfo', 'utf8').split('\n').some(line => line.split(' ')[4] === '/data')) {
+  throw new Error('Mount a persistent Docker volume at /data');
+}
+fs.mkdirSync(CFG.dataDir, { recursive: true, mode: 0o700 });
+if (fs.lstatSync(CFG.dataDir).isSymbolicLink() || [ROOT, PUBLIC_DIR, path.parse(CFG.dataDir).root].includes(CFG.dataDir) ||
+    CFG.dataDir.startsWith(PUBLIC_DIR + path.sep) || ROOT.startsWith(CFG.dataDir + path.sep)) {
+  throw new Error('Use a dedicated private DATA_DIR outside the public directory');
+}
+if (runtime.production && fs.readdirSync(CFG.dataDir).some(n => !/^(holdfast\.db(-wal|-shm|-journal)?|db\.json(\.imported)?|files|logs|backups|lost\+found)$/.test(n))) {
+  throw new Error('Unexpected files in production DATA_DIR. Verify the mount before startup.');
+}
+fs.chmodSync(CFG.dataDir, 0o700);
 
 /* ---------- logging, database, files, email ---------- */
 const logger = createLogger(path.join(CFG.dataDir, 'logs'), { webhook: CFG.alertWebhook });
 const log = logger.log;
 const db = dbLib.open(CFG.dataDir, emptyStore, log);
 const store = db.store;
-const files = createFileStore(path.join(CFG.dataDir, 'files'), log);
+if (runtime.production && (store.clock.offsetMs || Object.values(store.users).some(u => /^demo-/.test(u.salt || '')))) {
+  throw new Error('Use a clean production database. This volume contains demo state.');
+}
+const files = createFileStore(path.join(CFG.dataDir, 'files'), log, runtime.scan);
 const moved = files.migrate(store);
 if (moved) log('info', 'Moved ' + moved + ' uploaded files out of the database onto disk');
 const mailer = createMailer(CFG.smtp, log);
@@ -105,6 +121,7 @@ const mailer = createMailer(CFG.smtp, log);
   try {
     fs.readdirSync(dir, { withFileTypes: true }).forEach((d) => {
       const p = path.join(dir, d.name);
+      if (d.isSymbolicLink() || d.name === 'lost+found') return;
       if (d.isDirectory()) { fs.chmodSync(p, 0o700); if (depth < 3) lockDown(p, depth + 1); } else fs.chmodSync(p, 0o600);
     });
   } catch (e) { /* not ours to change */ }
@@ -124,6 +141,10 @@ function flushPush() {
   pendingPush.clear();
 }
 
+// Publish effects only after their originating change is durable.
+let fatalWrite = false;
+const mailAfterCommit = [];
+const changesAfterCommit = new Set();
 const app = createApp(store, {
   randomId: () => crypto.randomBytes(12).toString('hex'),
   // scrypt, a deliberately slow password hash. Newer passwords ("s2$" salts) use stronger settings (~100 ms each).
@@ -137,13 +158,39 @@ const app = createApp(store, {
   googleEnabled: GOOGLE_ON,
   aiEnabled: !!CFG.aiKey,
   fileStore: files,
-  sendEmail: mailer ? (msg) => mailer.send(msg) : (CFG.demo ? null : (msg) => log('warn', 'Email not sent because SMTP is not set up', { to: msg.to, subject: msg.subject })),
-  onChange,
+  storageQuota: runtime.quota,
+  sendEmail: mailer ? (msg) => mailAfterCommit.push(msg) : (CFG.demo ? null : (msg) => log('warn', 'Email not sent because SMTP is not set up', { to: msg.to, subject: msg.subject })),
+  onChange: ids => ids.forEach(id => changesAfterCommit.add(id)),
   onError: (e) => log('error', 'Unexpected error in the rules engine', { error: e.message, stack: String(e.stack || '').split('\n').slice(0, 4).join(' | ') })
 });
 if (app.seedDemo()) log('info', 'Created demo accounts (password demo123): client@demo.in, freelancer@demo.in, freelancer2@demo.in, arbitrator@demo.in, admin@demo.in');
-function save() { try { db.save(); } catch (e) { log('error', 'Could not save the database', { error: e.message }); } }
-save();
+function stopWrites(e) {
+  if (fatalWrite) return;
+  fatalWrite = true;
+  log('error', 'Storage failure. Restart required to reload committed state.', { error: e.message });
+  // Never persist the uncommitted in-memory snapshot, even during shutdown.
+  setTimeout(() => { db.close(); process.exit(1); }, 1000).unref();
+}
+function save() {
+  if (fatalWrite) return false;
+  try { db.save(); } catch (e) { stopWrites(e); return false; }
+  if (changesAfterCommit.size) { onChange([...changesAfterCommit]); changesAfterCommit.clear(); }
+  for (const msg of mailAfterCommit.splice(0)) mailer.send(msg);
+  return true;
+}
+function unavailable(res) {
+  return sendJson(res, 503, { ok: false, error: 'Storage unavailable. Please retry later.' }, { 'Retry-After': '30' });
+}
+let lastWriteProbe = 0;
+function ready() {
+  if (fatalWrite || !hasSpace(CFG.dataDir, runtime.reserve)) return false;
+  if (Date.now() - lastWriteProbe > 30000) {
+    try { db.checkWrite(); lastWriteProbe = Date.now(); }
+    catch (err) { stopWrites(err); return false; }
+  }
+  return true;
+}
+if (!ready() || !save()) throw new Error('Persistent storage is unavailable or low on space');
 
 /* ---------- helpers ---------- */
 /* The visitor's IP address, used for rate limits and the device list.
@@ -159,7 +206,7 @@ function clientIp(req) {
   const single = (env.RENDER && h['cf-connecting-ip']) || (env.RAILWAY_ENVIRONMENT && h['x-real-ip']) || '';
   if (single && IP_RE.test(String(single).trim())) return String(single).trim();
   const chain = String(h['x-forwarded-for'] || '').split(',').map((x) => x.trim()).filter(Boolean);
-  const ip = chain[Math.max(0, chain.length - PROXY_HOPS)];
+  const ip = chain[chain.length - PROXY_HOPS];
   return ip && IP_RE.test(ip) ? ip : direct;
 }
 function parseCookies(req) {
@@ -294,9 +341,9 @@ async function handleGoogle(req, res, ctx) {
     ctx.oauthBind = bind;
     try {
       const idToken = await google.exchangeCode({ code: url.searchParams.get('code'), clientId: CFG.googleId, clientSecret: CFG.googleSecret, redirectUri: REDIRECT_URI });
-      const profile = google.verifyIdToken(idToken, { keys: await google.googleKeys(), clientId: CFG.googleId, nonce: saved.nonce });
+      const profile = await google.verifyCurrentToken(idToken, { clientId: CFG.googleId, nonce: saved.nonce });
       const r = app.googleSignIn(profile, ctx);
-      save();
+      if (!save()) return unavailable(res);
       return redirect(res, '/#g-' + r.code);
     } catch (e) {
       log('warn', 'Google sign-in failed', { error: e.message });
@@ -354,7 +401,10 @@ function handleApi(req, res, ctx) {
   if (!wait && url.pathname === '/api/visit') wait = limited('visit:' + ip, 120, 10 * 60000);
   if (wait) return sendJson(res, 429, { error: 'Too many requests. Please wait ' + wait + ' seconds and try again.' }, { 'Retry-After': String(wait) });
 
-  if (url.pathname === '/api/healthz') return sendJson(res, 200, { ok: true, db: db.kind });
+  if (url.pathname === '/api/healthz') return sendJson(res, 200, { ok: true, db: db.kind, uploads: files.enabled, backup: backupHealthy });
+  if (url.pathname === '/api/health' && req.method === 'GET') return sendJson(res, 200, {
+    app: 'holdfast', ok: true, ...app.flags(), uploads: files.enabled, mail: mailer ? 'smtp' : (CFG.demo ? 'outbox' : 'off')
+  });
 
   // live updates
   if (url.pathname === '/api/events' && req.method === 'GET') {
@@ -417,21 +467,35 @@ function handleApi(req, res, ctx) {
     return res.end(body);
   }
 
-  readBody(req, res, (body) => {
-    const t0 = Date.now();
-    const result = app.handle(req.method, req.url, body, token, ctx);
-    const extra = {};
-    // Browsers get the session as an HttpOnly cookie rather than a token they could leak
-    if (result.status === 200 && result.body && typeof result.body.token === 'string') {
-      extra['Set-Cookie'] = /^\/api\/google\//.test(url.pathname) ? [sessionCookie(result.body.token), oauthCookie(null)] : sessionCookie(result.body.token);
-      if (browser) { result.body = Object.assign({}, result.body); delete result.body.token; result.body.cookie = true; }
+  readBody(req, res, async (body) => {
+    try {
+      if (req.method === 'POST' && url.pathname === '/api/files') {
+        if (!app.userIdFor(token)) return sendJson(res, 401, { error: 'Please log in' });
+        if (!files.enabled) return sendJson(res, 503, { error: 'Uploads are temporarily disabled.' });
+        if (typeof body.data !== 'string' || !body.data || body.data.length > MAX_BODY) return sendJson(res, 400, { error: 'Invalid file' });
+        if (!hasSpace(CFG.dataDir, runtime.reserve + body.data.length * 2)) return unavailable(res);
+        if (!await files.inspect(body.data)) return sendJson(res, 503, { error: 'Upload could not be cleared by the scanner.' });
+        ctx.inspected = body.data;
+      }
+      if (!ready()) return unavailable(res);
+      const t0 = Date.now();
+      const result = app.handle(req.method, req.url, body, token, ctx);
+      const extra = {};
+      // Browsers get the session as an HttpOnly cookie rather than a token they could leak
+      if (result.status === 200 && result.body && typeof result.body.token === 'string') {
+        extra['Set-Cookie'] = /^\/api\/google\//.test(url.pathname) ? [sessionCookie(result.body.token), oauthCookie(null)] : sessionCookie(result.body.token);
+        if (browser) { result.body = Object.assign({}, result.body); delete result.body.token; result.body.cookie = true; }
+      }
+      if (result.status === 200 && /^\/api\/(logout|account\/delete)/.test(url.pathname) && cookieToken) extra['Set-Cookie'] = sessionCookie(null);
+      if (result.status === 401 && cookieToken && !bearer) extra['Set-Cookie'] = sessionCookie(null);
+      if (!save()) return unavailable(res);
+      sendJson(res, result.status, result.body, extra);
+      if (result.status >= 500) log('error', 'API error', { path: url.pathname, status: result.status });
+      else log('debug', req.method + ' ' + url.pathname, { req: 1, status: result.status, ms: Date.now() - t0 });
+    } catch (err) {
+      log('error', 'API request failed', { error: err.message });
+      if (!res.headersSent) sendJson(res, 500, { error: 'Request failed' });
     }
-    if (result.status === 200 && /^\/api\/(logout|account\/delete)/.test(url.pathname) && cookieToken) extra['Set-Cookie'] = sessionCookie(null);
-    if (result.status === 401 && cookieToken && !bearer) extra['Set-Cookie'] = sessionCookie(null);
-    if (req.method !== 'GET' || result.status === 200) save();
-    sendJson(res, result.status, result.body, extra);
-    if (result.status >= 500) log('error', 'API error', { path: url.pathname, status: result.status });
-    else log('debug', req.method + ' ' + url.pathname, { req: 1, status: result.status, ms: Date.now() - t0 });
   });
 }
 function sameHost(origin, req) { try { return new URL(origin).host === req.headers.host; } catch (e) { return false; } }
@@ -439,6 +503,7 @@ function sameHost(origin, req) { try { return new URL(origin).host === req.heade
 /* ---------- server ---------- */
 function onRequest(req, res) {
   securityHeaders(res);
+  if ((req.url.startsWith('/api/') || req.url.startsWith('/auth/')) && !ready()) return unavailable(res);
   // HTTPS everywhere: behind a proxy, send anyone who arrived over plain http to the https address
   if (SECURE_COOKIE && CFG.trustProxy && String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim() === 'http') {
     res.writeHead(301, { Location: CFG.publicUrl + (req.url.startsWith('/') ? req.url : '/') }); return res.end();
@@ -454,7 +519,7 @@ function onRequest(req, res) {
     if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405); return res.end(); }
     return serveStatic(req, res);
   } catch (e) {
-    log('error', 'Request failed', { error: e.message, path: req.url });
+    log('error', 'Request failed', { error: e.message, path: req.url.split('?')[0] });
     if (!res.headersSent) sendJson(res, 500, { error: 'Something went wrong on our side. Please try again.' });
   }
 }
@@ -466,47 +531,52 @@ server.requestTimeout = 120000;
 
 /* ---------- background jobs ---------- */
 const jobs = [];
+let backupHealthy = false;
+let lowSpace = false;
+jobs.push(setInterval(() => {
+  const ok = ready();
+  if (!ok && !lowSpace) log('error', 'Database unavailable or disk reserve reached');
+  lowSpace = !ok;
+}, 30000));
 // timers (auto-release, inactivity, reminders, juries) run every 30 seconds with no one online
-jobs.push(setInterval(() => { try { app.tick(); } catch (e) { log('error', 'Timer job failed', { error: e.message }); } save(); }, 30000));
+jobs.push(setInterval(() => { if (!ready()) return; try { app.tick(); } catch (e) { log('error', 'Timer job failed', { error: e.message }); } save(); }, 30000));
 // email digests
-jobs.push(setInterval(() => { try { app.flushEmails(); save(); } catch (e) { log('error', 'Email job failed', { error: e.message }); } }, 60000));
+jobs.push(setInterval(() => { if (!ready()) return; try { app.flushEmails(); save(); } catch (e) { log('error', 'Email job failed', { error: e.message }); } }, 60000));
 // daily backups (and one at start-up)
-const BACKUP_DIR = path.join(CFG.dataDir, 'backups');
+let copying = false;
 function backup() {
-  try {
-    save();
-    const f = db.backup(BACKUP_DIR);
-    // prove the copy can actually be restored before trusting it
-    if (db.kind === 'sqlite') {
-      const { DatabaseSync } = require('node:sqlite');
-      const check = new DatabaseSync(f, { readOnly: true });
-      const res = check.prepare('PRAGMA integrity_check').get();
-      check.close();
-      if (!res || Object.values(res)[0] !== 'ok') throw new Error('the backup copy failed its integrity check');
-    }
-    dbLib.pruneBackups(BACKUP_DIR, CFG.backupKeep);
-    // uploaded files never change once saved, so copying the new ones is enough
-    const src = path.join(CFG.dataDir, 'files'), dst = path.join(BACKUP_DIR, 'files');
-    let copied = 0;
-    if (fs.existsSync(src)) {
-      fs.mkdirSync(dst, { recursive: true });
-      fs.readdirSync(src).forEach((n) => { if (!fs.existsSync(path.join(dst, n))) { fs.copyFileSync(path.join(src, n), path.join(dst, n)); copied++; } });
-    }
-    log('info', 'Backup saved and checked', { file: path.basename(f), newFiles: copied });
-  } catch (e) { log('error', 'Backup failed', { error: e.message }); }
+  if (copying || !ready() || !save()) return;
+  copying = true;
+  const { Worker } = require('node:worker_threads');
+  const worker = new Worker(require.resolve('./snapshots'), { workerData: {
+    holdfastSnapshot: true, dataDir: CFG.dataDir, keep: CFG.backupKeep, remote: env.OFFSITE_BACKUPS === 'true'
+  } });
+  let published = false;
+  worker.once('message', file => { published = true; log('info', 'Snapshot verified', { file }); });
+  worker.once('error', () => log('error', 'Snapshot worker failed'));
+  worker.once('exit', code => {
+    copying = false;
+    backupHealthy = code === 0 && published;
+    if (!backupHealthy) log('error', 'Backup incomplete. Check disk space, attachments and remote settings.');
+  });
 }
 setTimeout(backup, 5000).unref();
 jobs.push(setInterval(backup, 24 * 3600 * 1000));
 // AI summaries of disputes (advisory)
 let aiBusy = false;
 async function aiJob() {
-  if (!CFG.aiKey || aiBusy) return;
+  if (!ready() || !CFG.aiKey || aiBusy) return;
   aiBusy = true;
   try {
     for (const d of app.disputesNeedingAi().slice(0, 3)) {
       const rec = app.disputeRecord(d.contractId, d.milestoneId);
       if (!rec) continue;
-      try { app.setAiSummary(d.contractId, d.milestoneId, await ai.summarise(rec, { apiKey: CFG.aiKey, model: CFG.aiModel })); save(); }
+      try {
+        const summary = await ai.summarise(ai.minimise(rec), { apiKey: CFG.aiKey, model: CFG.aiModel });
+        summary.flags = [...ai.scanText(rec)];
+        app.setAiSummary(d.contractId, d.milestoneId, summary);
+        save();
+      }
       catch (e) {
         log('warn', 'AI summary failed', { error: e.message });
         // a reply that tried to decide the case is not retried: the arbitrators use the evidence and the rule-based review
@@ -534,7 +604,7 @@ process.on('unhandledRejection', (e) => { log('error', 'Unhandled promise reject
 server.listen(CFG.port, CFG.host, () => {
   const warn = [];
   if (CFG.demo) warn.push('DEMO_MODE is on: demo accounts, the demo clock and the on-screen mailbox are enabled. Set DEMO_MODE=false for a real launch.');
-  if (!CFG.demo && !mailer) warn.push('No SMTP_HOST set: verification and reset emails will only be written to the log. Set SMTP_* in .env.');
+  if (!CFG.demo && !mailer) warn.push('No SMTP_HOST set: verification and reset emails cannot be sent. Set SMTP_* in .env.');
   if (!CFG.demo && !SECURE_COOKIE) warn.push('PUBLIC_URL is not https://. Put the site behind HTTPS before real users sign in.');
   if (!CFG.demo && !CFG.adminEmails.length) warn.push('ADMIN_EMAILS is empty: nobody can open the admin console.');
   try { if (fs.existsSync(path.join(ROOT, '.env')) && (fs.statSync(path.join(ROOT, '.env')).mode & 0o077)) { fs.chmodSync(path.join(ROOT, '.env'), 0o600); } } catch (e) { warn.push('Could not make .env private. Run: chmod 600 .env'); }
@@ -547,7 +617,7 @@ server.listen(CFG.port, CFG.host, () => {
   console.log('  Database:        ' + (db.kind === 'sqlite' ? 'SQLite' : 'JSON file') + ' in ' + CFG.dataDir);
   console.log('  Email:           ' + (mailer ? 'SMTP via ' + CFG.smtp.host : 'not set up (emails appear in the demo mailbox and the log)'));
   console.log('  Google sign-in:  ' + (GOOGLE_ON ? 'on (redirect URI: ' + REDIRECT_URI + ')' : 'off'));
-  console.log('  Virus scanning:  ' + (files.scanner || 'off (install ClamAV to turn it on)'));
+  console.log('  Virus scanning:  ' + (files.enabled ? (files.scanner || 'off for local development') : 'uploads disabled'));
   console.log('  AI summaries:    ' + (CFG.aiKey ? 'on (' + CFG.aiModel + ')' : 'off'));
   warn.forEach((w) => console.log('  ! ' + w));
   console.log('  (Press Ctrl+C here to stop it.)');

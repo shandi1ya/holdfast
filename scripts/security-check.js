@@ -19,15 +19,20 @@ const bad = (area, msg) => results.push(['✗', area, msg]);
 
 /* ---------- read settings the same way the server does ---------- */
 const env = Object.assign({}, process.env);
-const envFile = path.join(ROOT, '.env');
+const envFile = env.ENV_FILE || path.join(ROOT, '.env');
 if (fs.existsSync(envFile)) fs.readFileSync(envFile, 'utf8').split(/\r?\n/).forEach((l) => {
   const m = l.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*?)\s*$/);
   if (m && !l.trim().startsWith('#') && env[m[1]] === undefined) env[m[1]] = m[2].replace(/^["']|["']$/g, '');
 });
 const yes = (v, d) => (v === undefined || v === '' ? d : /^(1|true|yes|on)$/i.test(v));
 const publicUrl = env.PUBLIC_URL || env.RENDER_EXTERNAL_URL || (env.RAILWAY_PUBLIC_DOMAIN ? 'https://' + env.RAILWAY_PUBLIC_DOMAIN : '');
-const isLocal = !publicUrl || /localhost|127\.0\.0\.1/.test(publicUrl);
-const demo = yes(env.DEMO_MODE, isLocal);
+const { deployment } = require('../server/deployment');
+let settings;
+try { settings = deployment(env); }
+catch (e) { bad('Deployment', e.message); }
+const isLocal = settings && !settings.production;
+const demo = settings?.demo;
+if (settings?.production && env.OFFSITE_BACKUPS !== 'true') warn('Daily backups', 'Verify your external backup and restore process.');
 
 /* ---------- 1. Hide API keys / passwords off GitHub ---------- */
 const SECRET_PATTERNS = [
@@ -62,11 +67,13 @@ if (fs.existsSync(path.join(ROOT, '.git'))) {
   const tracked = spawnSync('git', ['ls-files'], { cwd: ROOT, encoding: 'utf8' }).stdout || '';
   if (tracked.split('\n').some((f) => f === '.env' || f.startsWith('data/'))) bad('Passwords off GitHub', '.env or data/ is committed. Remove it (git rm --cached), then change every password and key in it.');
   // Every line ever added in any commit, checked with the same patterns as the files above.
-  const added = (spawnSync('git', ['log', '-p', '--all', '--no-color', '--format='], { cwd: ROOT, encoding: 'utf8', maxBuffer: 2e8 }).stdout || '')
+  const history = spawnSync('git', ['log', '-p', '--all', '--no-color', '--format='], { cwd: ROOT, encoding: 'utf8', maxBuffer: 2e8 });
+  if (history.status !== 0) bad('Passwords off GitHub', 'History scan failed or was truncated.');
+  const added = (history.stdout || '')
     .split('\n').filter((l) => l.startsWith('+') && !l.startsWith('+++')).map((l) => l.slice(1)).join('\n');
   const histHits = SECRET_PATTERNS.filter(([re]) => re.test(added)).map(([, what]) => what);
   if (histHits.length) bad('Passwords off GitHub', 'Your Git history contains: ' + histHits.join(', ') + '. Deleting the file is not enough: replace (rotate) that key.');
-  else ok('Passwords off GitHub', 'No secrets in the Git history.');
+  else if (history.status === 0) ok('Passwords off GitHub', 'No known secret patterns in the available Git history.');
 }
 if (fs.existsSync(envFile)) {
   const mode = fs.statSync(envFile).mode & 0o777;
@@ -81,7 +88,7 @@ else ok('Debug mode', 'Demo mode is off: no demo accounts, demo clock or on-scre
 if (isLocal) warn('HTTPS everywhere', 'PUBLIC_URL is not set to your real https:// address yet (fine while testing on your computer).');
 else if (!/^https:\/\//.test(publicUrl)) bad('HTTPS everywhere', 'PUBLIC_URL must start with https://');
 else ok('HTTPS everywhere', 'Site address is https; cookies are marked Secure, browsers are told to always use https (HSTS) and plain http is redirected.');
-if (!isLocal && !yes(env.TRUST_PROXY, false) && !(env.HTTPS_CERT_FILE && env.HTTPS_KEY_FILE)) warn('HTTPS everywhere', 'Set TRUST_PROXY=true if a proxy or host (Render, Railway, Caddy) handles HTTPS, so rate limits and redirects see the real visitor.');
+if (!isLocal && !settings?.hops && !(env.HTTPS_CERT_FILE && env.HTTPS_KEY_FILE)) warn('HTTPS everywhere', 'Set TRUST_PROXY=true if a proxy or host (Render, Railway, Caddy) handles HTTPS, so rate limits and redirects see the real visitor.');
 const admins = (env.ADMIN_EMAILS || '').split(',').filter((s) => s.trim());
 if (!demo && !admins.length) warn('Lock the admin page', 'ADMIN_EMAILS is empty, so nobody can use the admin console.');
 else ok('Lock the admin page', 'Admin pages need an email on ADMIN_EMAILS that has been confirmed; everyone else gets "not found".');
@@ -104,12 +111,16 @@ if (fs.existsSync(dataDir) && process.platform !== 'win32') {
   if (loose.length) warn('Lock the database', loose.length + ' data files can be read by other accounts (' + loose.slice(0, 3).join(', ') + '). Start the server once and it fixes this.');
   else ok('Lock the database', 'Database, uploads, backups and logs can only be read by the account running Holdfast.');
   const bdir = path.join(dataDir, 'backups');
-  const backups = fs.existsSync(bdir) ? fs.readdirSync(bdir).filter((f) => f.startsWith('holdfast-')).sort() : [];
+  const { snapshots, verify } = require('../server/snapshots');
+  const backups = fs.existsSync(bdir) ? snapshots(bdir) : [];
   if (!backups.length) warn('Daily backups', 'No backups yet. The server makes one a few seconds after it starts, then every day.');
   else {
     const age = (Date.now() - fs.statSync(path.join(bdir, backups[backups.length - 1])).mtimeMs) / 3600000;
     if (age > 30) bad('Daily backups', 'The newest backup is ' + Math.round(age) + ' hours old. Is the server running?');
-    else ok('Daily backups', backups.length + ' database backups (newest ' + Math.round(age) + ' h old), each checked to be restorable; uploads copied too. Also copy data/backups off this server now and then.');
+    else {
+      try { verify(path.join(bdir, backups.at(-1))); ok('Daily backups', 'Latest database and attachment checksums verified.'); }
+      catch { bad('Daily backups', 'Latest snapshot failed verification.'); }
+    }
   }
 } else ok('Lock the database', 'No data folder yet. The server creates it private to its own account.');
 ok('Lock the database', 'Only the server can reach the database. It is never served to browsers, and no SQL is built from user input.');
@@ -122,8 +133,8 @@ else {
   const audit = spawnSync('npm', ['audit', '--omit=dev'], { cwd: ROOT, encoding: 'utf8' });
   if (audit.status === 0) ok('Update packages', 'npm audit found no known vulnerabilities.'); else bad('Update packages', 'npm audit reports problems. Run: npm audit fix');
 }
-const major = Number(process.versions.node.split('.')[0]);
-if (major < 22) bad('Update packages', 'Node.js ' + process.version + ' is too old. Install the current LTS from nodejs.org.');
+const [major, minor] = process.versions.node.split('.').map(Number);
+if (major < 22 || (major === 22 && minor < 16)) bad('Update packages', 'Node.js ' + process.version + ' is too old. Install the current LTS from nodejs.org.');
 else ok('Update packages', 'Node.js ' + process.version + '. Install each new 22.x/24.x LTS patch when it comes out (or rebuild the Docker image monthly).');
 
 /* ---------- 5. Unused code ---------- */
@@ -176,6 +187,13 @@ async function checkLive(base) {
     const adm = await fetch(base + '/api/admin/stats');
     if (adm.status === 401 || adm.status === 404) ok(area, 'Admin API refuses visitors.'); else bad(area, 'Admin API answered ' + adm.status);
     const health = await (await fetch(base + '/api/health')).json();
+    const readiness = await fetch(base + '/api/healthz');
+    const state = await readiness.json();
+    if (!readiness.ok || !state.ok || state.db !== 'sqlite') bad(area, 'SQLite not ready.');
+    if (!state.backup) warn(area, 'No recent completed snapshot since startup.');
+    if (!state.uploads) warn(area, 'File uploads disabled.');
+    if (health.mail !== 'smtp') bad(area, 'SMTP is disabled.');
+    if (env.REQUIRE_GOOGLE === 'true' && !health.google) bad(area, 'Google sign-in is required but disabled.');
     if (health.demo) bad(area, 'Demo mode is ON on the live site.'); else ok(area, 'Demo mode is off on the live site.');
     const dbg = await fetch(base + '/api/dev/mailbox');
     if (dbg.status === 200) bad(area, 'The demo mailbox is reachable.'); else ok(area, 'Debug tools are switched off.');

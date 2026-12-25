@@ -46,4 +46,13 @@ async function summarise(record, { apiKey, model, fetchFn = fetch }) {
   return { text, flags };
 }
 const scanText = (record) => scan(record, new Set());
-module.exports = { summarise, scanText, INJECTION, DECIDES };
+// Keep all user-authored text, account identifiers and message content on the server.
+function minimise(r) {
+  return {
+    checklistCount: r.checklist.length, revisionsAllowed: r.revisionsAllowed, revisionsUsed: r.revisionsUsed,
+    onTime: r.onTime === true, submissionCount: r.submissions.length, checkinCount: r.checkins.length,
+    revisionCount: r.revisionNotes.length, offerCount: r.dispute.offers.length,
+    submissions: r.submissions.map(s => ({ hasPreview: !!s.hasPreview, hasFullFile: !!s.hasFullFile, hasLink: !!s.hasLink }))
+  };
+}
+module.exports = { minimise, summarise, scanText, INJECTION, DECIDES };

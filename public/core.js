@@ -1176,6 +1176,7 @@
       // half-finished sign-in can't log you into their account.
       var bind = String((ctx && ctx.oauthBind) || '');
       if (u) {
+        need(!u.googleId || u.googleId === profile.sub, 'Use the Google account already linked to this email.', 409);
         if (!u.googleId) {
           // Google has verified this email, so link the accounts. If the email was never confirmed here,
           // someone else may have registered it first: remove their password and sign them out.
@@ -1490,7 +1491,14 @@
           var fname = str(body.name, 200).replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_') || 'file';
           var file = { id: nextId('f'), ownerId: u.id, name: fname, type: str(body.type, 100) || 'application/octet-stream', size: size, at: now() };
           if (deps.fileStore) {
-            var check = deps.fileStore.put(file.id, data, fname);   // the server checks type and scans, then writes to disk
+            if (deps.storageQuota) {
+              var used = Object.keys(store.files).reduce(function (total, id) {
+                var f = store.files[id];
+                return total + (f.ownerId === u.id ? f.size : 0);
+              }, 0);
+              need(used + size <= deps.storageQuota, 'Your upload storage limit has been reached.', 413);
+            }
+            var check = deps.fileStore.put(file.id, data, fname, ctx.inspected);
             need(check.ok, check.error || 'This file type isn\'t allowed', 415);
             file.type = check.type || file.type; file.onDisk = true;
           } else file.data = data;
@@ -1619,7 +1627,7 @@
     }
 
     return {
-      handle: handle, tick: tick, seedDemo: seedDemo, now: now, googleSignIn: googleSignIn, flushEmails: flushEmails,
+      flags: flags, handle: handle, tick: tick, seedDemo: seedDemo, now: now, googleSignIn: googleSignIn, flushEmails: flushEmails,
       disputeRecord: disputeRecord, setAiSummary: setAiSummary, disputesNeedingAi: disputesNeedingAi,
       userIdFor: function (token) { try { return authed(token).id; } catch (e) { return null; } }
     };

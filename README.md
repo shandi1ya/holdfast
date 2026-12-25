@@ -7,7 +7,7 @@
 **Milestone escrow for freelancers and clients, so neither side gets ghosted.**
 
 [![CI](https://github.com/shandi1ya/holdfast/actions/workflows/ci.yml/badge.svg)](https://github.com/shandi1ya/holdfast/actions/workflows/ci.yml)
-![Node.js 22+](https://img.shields.io/badge/node-%E2%89%A522.5-002FA7)
+![Node.js 22.16+](https://img.shields.io/badge/node-%E2%89%A522.16-002FA7)
 ![Dependencies: none](https://img.shields.io/badge/dependencies-0-2E7D4F)
 
 [Open the browser demo](https://holdfast-escrow.vercel.app) · [Run it locally](#run-it-locally) · [Deploy](docs/DEPLOY.md) · [API](docs/API.md) · [Security](.github/SECURITY.md)
@@ -57,12 +57,12 @@ Holdfast closes both gaps with rules that run on their own:
 | **Accounts** | Email + password or Google sign-in, email confirmation, password reset, device list, account lockout, data export, account deletion |
 | **Records** | A SHA-256 hash-chained activity log anyone can verify, PDF and JSON contract records |
 | **Live app** | Pages update on their own (server-sent events), messages with attachments and read receipts, in-app and email notifications |
-| **Operations** | SQLite with verified daily backups, upload checks and optional ClamAV scanning, rate limits, security headers, logs and alerts, admin console |
+| **Operations** | SQLite with verified daily backups, upload quotas and required ClamAV scanning on public backends, rate limits, security headers, logs and alerts, admin console |
 | **Site basics** | A title and description for every page, link-preview image, icons, `robots.txt` and sitemap, a page-not-found page, privacy policy and terms, a cookie notice, and anonymous visit counts that need the visitor's OK |
 
 ## Run it locally
 
-You need [Node.js 22.5 or newer](https://nodejs.org). There is nothing to install: Holdfast uses no npm packages.
+You need [Node.js 22.16 or newer](https://nodejs.org). There is nothing to install: Holdfast uses no npm packages.
 
 ```bash
 git clone https://github.com/shandi1ya/holdfast.git
@@ -77,12 +77,12 @@ On Windows or macOS without a terminal, double-click `start-windows.bat` or `sta
 ## Tests and security check
 
 ```bash
-npm test            # 5 suites: rules, features, Google sign-in, attack tests, live API
+npm test            # 8 suites including Google, recovery and API checks
 npm run security    # the security checklist plus every test
 npm run security -- --live https://your-address   # check a deployed site from outside
 ```
 
-GitHub Actions runs both on every push and pull request.
+GitHub Actions runs both on main pushes and pull requests.
 
 ## How it's built
 
@@ -93,19 +93,19 @@ holdfast/
 │                page-not-found pages; icons, robots.txt and sitemap
 ├── server/      backend: index.js (HTTP server and API), database, Google sign-in,
 │                email, files, PDFs, logs, AI summary
-├── tests/       five test suites, including attack tests
+├── tests/       eight test suites, including attack tests
 ├── scripts/     security check, the static-demo build, and double-click launchers
 ├── deploy/      Render Blueprint and Dockerfile
 ├── docs/        setup, deployment, API reference, design notes, screenshots
 └── .github/     CI, issue templates, security policy, contributing guide
 ```
 
-Everything runs on the Node.js standard library, so there are no dependencies to audit or update.
+Everything runs on the Node.js standard library, with no npm packages. Keep Node, the operating system, container image and any external tools patched.
 
 ## Deploy
 
 - **Show the project for free on Vercel.** The included `vercel.json` builds and publishes the frontend, which runs the whole app in each visitor's browser in demo mode. Import the repo on vercel.com and click Deploy.
-- **Run the full version with the backend** on Render (Blueprint in `deploy/`), Railway, a Linux server or Docker. Demo mode switches itself off once the site has a real address.
+- **Run the full version with the backend** on Render (Blueprint in `deploy/`), Railway, a Linux server or Docker. Public backends refuse demo mode and require HTTPS, encrypted email and a private persistent directory. See the [release checklist](docs/DEPLOY.md#release-gates).
 
 Both are explained step by step in [docs/DEPLOY.md](docs/DEPLOY.md).
 

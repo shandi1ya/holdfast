@@ -4,7 +4,7 @@ This guide needs no coding. For a quick start from a terminal, see the [README](
 
 ## Run it on your computer
 
-1. **Install Node.js 22 or newer** (one time). Go to https://nodejs.org, download the **LTS** version and install it with the default options.
+1. **Install Node.js 22.16 or newer** (one time). Go to https://nodejs.org, download the **LTS** version and install it with the default options.
 2. **Get the code.** On the [repository page](https://github.com/shandi1ya/holdfast), click **Code → Download ZIP** and unzip it anywhere, for example your Desktop.
 3. **Start it**
    - **Windows:** open the `scripts` folder and double-click `start-windows.bat`
@@ -19,6 +19,8 @@ To stop the app, close the black window (or press Ctrl+C in it). To start over w
 To put it online, follow [DEPLOY.md](DEPLOY.md).
 
 ## Turn on Google sign-in (optional, about 10 minutes)
+
+These instructions cover a Node backend. For the browser-only Vercel demo, follow [Google setup for the static demo](DEPLOY.md#google-for-the-static-demo). Only the public web client ID belongs in a static build.
 
 The "Continue with Google" button works once you give Holdfast a free Google **client ID**. Only you can create one, because it's tied to your Google account.
 

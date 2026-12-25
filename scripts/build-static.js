@@ -33,7 +33,11 @@ const siteUrl = env.SITE_URL
   || (env.VERCEL_PROJECT_PRODUCTION_URL ? 'https://' + env.VERCEL_PROJECT_PRODUCTION_URL : '')
   || (env.VERCEL_URL ? 'https://' + env.VERCEL_URL : '');
 const analytics = env.ANALYTICS !== undefined ? env.ANALYTICS : (env.VERCEL ? 'vercel' : 'off');
-const vars = site.siteVars({ siteUrl, analytics, contactEmail: env.CONTACT_EMAIL, googleClientId: env.GOOGLE_CLIENT_ID, mode: 'static' });
+const googleClientId = (env.GOOGLE_CLIENT_ID || env.NEXT_PUBLIC_GOOGLE_CLIENT_ID || env.VITE_GOOGLE_CLIENT_ID || '').trim();
+if ((googleClientId || env.REQUIRE_GOOGLE === 'true') && !site.validGoogleId(googleClientId)) {
+  throw new Error('Set GOOGLE_CLIENT_ID to the public Google Web client ID for this origin and redeploy.');
+}
+const vars = site.siteVars({ siteUrl, analytics, contactEmail: env.CONTACT_EMAIL, googleClientId, mode: 'static' });
 
 fs.rmSync(OUT, { recursive: true, force: true });
 fs.cpSync(SRC, OUT, { recursive: true });
@@ -53,6 +57,6 @@ let filled = 0;
 console.log('Built the static demo in ' + path.relative(ROOT, OUT) + ' (' + filled + ' pages filled in).');
 console.log('  Site address:  ' + (vars.SITE_URL || 'not set'));
 console.log('  Visit counts:  ' + (vars.ANALYTICS === 'vercel' ? 'Vercel Web Analytics (turn it on under Analytics in the Vercel dashboard)' : 'off'));
-console.log('  Google sign-in: ' + (vars.GOOGLE_CLIENT_ID ? 'on' : env.GOOGLE_CLIENT_ID ? 'off (GOOGLE_CLIENT_ID does not look like a Google client ID)' : 'off (set GOOGLE_CLIENT_ID to turn it on)'));
+console.log('  Google sign-in: ' + (vars.GOOGLE_CLIENT_ID ? 'on' : env.GOOGLE_CLIENT_ID ? 'off (GOOGLE_CLIENT_ID does not look like a Google client ID)' : 'off (register the JavaScript origin in Google Cloud, then set GOOGLE_CLIENT_ID and redeploy)'));
 console.log('  Contact:       ' + (vars.CONTACT_EMAIL || 'GitHub page (set CONTACT_EMAIL to show an email address)'));
 if (!vars.SITE_URL) console.log('  ! SITE_URL is not set, so link previews and the sitemap will not have full addresses.');

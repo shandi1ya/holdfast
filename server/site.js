@@ -21,7 +21,7 @@ function cleanUrl(v) {
   } catch (e) { return ''; }
 }
 // A Google client ID is public (it is not the secret), but it still has to look like one before it goes into a page.
-const GOOGLE_ID = /^[0-9]{6,}-[a-z0-9]{10,}\.apps\.googleusercontent\.com$/;
+const GOOGLE_ID = /^[0-9]{6,}-[A-Za-z0-9_-]{10,}\.apps\.googleusercontent\.com$/;
 
 function siteVars(opts) {
   const o = opts || {};
@@ -44,4 +44,4 @@ function render(text, vars) {
   return String(text).replace(/%(SITE_URL|ANALYTICS|CONTACT_EMAIL|CONTACT_LINK|GOOGLE_CLIENT_ID|MODE)%/g, (m, k) => vars[k]);
 }
 
-module.exports = { siteVars, render, TEMPLATED };
+module.exports = { validGoogleId: id => GOOGLE_ID.test(id), siteVars, render, TEMPLATED };
