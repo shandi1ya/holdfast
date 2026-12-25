@@ -34,7 +34,7 @@ Vercel can't run the full backend as it is: Vercel runs code as short-lived func
 
 ## The full version
 
-The backend is one Node.js program with no packages to install. It needs three things from a host:
+Use Node 24. Run `npm ci --ignore-scripts` on each release and `node scripts/vendor.js` before starting the backend directly. It needs three things from a host:
 
 1. **Node.js 22.16 or newer** (or Docker)
 2. **A disk that survives restarts** for the `data` folder (database, uploaded files, backups, logs)
@@ -116,6 +116,7 @@ sudo apt install -y clamav clamav-daemon && sudo systemctl enable --now clamav-d
 
 # 2. Get the code, create /opt/holdfast/.env, then:
 sudo git clone https://github.com/shandi1ya/holdfast.git /opt/holdfast
+cd /opt/holdfast && sudo npm ci --ignore-scripts && sudo node scripts/vendor.js
 sudo useradd -r -s /usr/sbin/nologin holdfast && sudo mkdir -p /var/lib/holdfast && sudo chown holdfast /var/lib/holdfast
 ```
 
@@ -197,3 +198,18 @@ Use a same-host HTTPS proxy such as Caddy. Never publish port 3000 on all host i
 - [ ] Google sign-in redirect URI matches `PUBLIC_URL/auth/google/callback` (if used)
 - [ ] Terms of use and privacy policy (`public/terms.html`, `public/privacy.html`) reviewed by a lawyer. The ones included describe the prototype accurately but are not legal advice
 - [ ] Wallet still says practice money until a licensed escrow partner is connected
+
+## Account security and practice ledger
+
+These controls apply to the Node backend with `DEMO_MODE=false`. The static build has no trusted authentication or payment service. Keep Google disabled while setup is on hold.
+
+1. Use a stable HTTPS origin in `PUBLIC_URL`. Set a private `MFA_KEY` in the host secret manager. Generate it once with `openssl rand -base64 32`. Keep a separate protected recovery copy for database restores. Changing it prevents validation of previously enrolled authenticators.
+2. Verify the administrator email, set a password and enroll under **Settings → Account security**. Save the eight single-use recovery codes. The account gains admin access after enrollment. A new 30-second code or recovery code confirms sensitive actions. Add auditors to both `ADMIN_EMAILS` and `READ_ONLY_ADMINS`. A passkey requires a compatible browser and user verification. A new browser signature can trigger an alert even on a familiar device.
+3. Set `JUROR_EMAILS` to a comma-separated list of vetted, verified arbitrator accounts. Allow for at least six eligible people across the original and appeal panels, plus substitutes for conflicts. Rehearse recusal and timeout. Three votes are required per backend panel. Funds remain frozen if no quorum is available. Demo panels can be smaller.
+4. Test scanner availability before inviting users. New deliveries require a shareable preview and separate final file or HTTPS link. A viewer watermark does not protect the raw preview. Upload only a safe, reduced review copy. Do not send a protected original through messages or check-ins.
+5. After a backup restore, point `DATA_DIR` at the restored directory and run `npm run reconcile`. This reads one SQLite snapshot and compares each running balance, wallet and contract hold to the posting journal. Investigate any nonzero exit before reopening. Check attachments separately with the restore drill.
+6. Optional staging exercise only. Provision a dedicated PostgreSQL database with verified TLS. Provide `PRACTICE_MIRROR_URL` to the CLI only and run `npm run reconcile -- --mirror`. Use a PostgreSQL URL without query options. The command appends missing practice postings, checks every destination row, and rolls back on divergence. It sends internal transaction and account IDs, amounts and times. Never point multiple environments at the same destination. SQLite remains authoritative.
+
+### Evidence required before handling money
+
+Keep live settlement disabled. Record the staging commit, restore and reconciliation results, backup age, monitoring alerts, measured recovery time, load test and rollback results. Obtain independent review of account recovery, permissions, ledger integrity and dispute handling. A production database migration needs a tested cutover and rollback. Confirm a licensed provider arrangement, identity checks, applicable legal terms, privacy, retention, refunds and escalation procedures with qualified reviewers before any real funds are accepted. No live provider is wired into this repository.

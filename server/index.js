@@ -145,7 +145,13 @@ function flushPush() {
 let fatalWrite = false;
 const mailAfterCommit = [];
 const changesAfterCommit = new Set();
+const security = require('./security.js').security(PUBLIC_ORIGIN, env.MFA_KEY);
+const addresses = list => (list || '').split(',').map(x=>x.trim().toLowerCase()).filter(Boolean);
 const app = createApp(store, {
+  security: CFG.demo ? null : security,
+  requireAdminMfa: !CFG.demo,
+  jurorEmails: addresses(env.JUROR_EMAILS),
+  readOnlyAdmins: addresses(env.READ_ONLY_ADMINS),
   randomId: () => crypto.randomBytes(12).toString('hex'),
   // scrypt, a deliberately slow password hash. Newer passwords ("s2$" salts) use stronger settings (~100 ms each).
   hashPassword: (pw, salt) => crypto.scryptSync(String(pw).slice(0, 1024), salt, 32, String(salt).startsWith('s2$') ? { N: 32768, r: 8, p: 1, maxmem: 64 * 1024 * 1024 } : {}).toString('hex'),
@@ -265,7 +271,7 @@ const AUTH_ROUTES = /^\/api\/(login|register|password|verify|auth|google)/;
 
 /* ---------- static files ---------- */
 const MIME = {
-  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
+  '.html': 'text/html; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
   '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json', '.txt': 'text/plain; charset=utf-8',
   '.xml': 'application/xml; charset=utf-8',
   '.webmanifest': 'application/manifest+json'
@@ -479,7 +485,9 @@ function handleApi(req, res, ctx) {
       }
       if (!ready()) return unavailable(res);
       const t0 = Date.now();
-      const result = app.handle(req.method, req.url, body, token, ctx);
+      const result = !CFG.demo && req.method==='POST' && url.pathname.startsWith('/api/auth/key/')
+        ? await security.passkey(url.pathname.slice('/api/auth/key/'.length),body,token,ctx,app,store)
+        : app.handle(req.method, req.url, body, token, ctx);
       const extra = {};
       // Browsers get the session as an HttpOnly cookie rather than a token they could leak
       if (result.status === 200 && result.body && typeof result.body.token === 'string') {
@@ -606,6 +614,7 @@ server.listen(CFG.port, CFG.host, () => {
   if (CFG.demo) warn.push('DEMO_MODE is on: demo accounts, the demo clock and the on-screen mailbox are enabled. Set DEMO_MODE=false for a real launch.');
   if (!CFG.demo && !mailer) warn.push('No SMTP_HOST set: verification and reset emails cannot be sent. Set SMTP_* in .env.');
   if (!CFG.demo && !SECURE_COOKIE) warn.push('PUBLIC_URL is not https://. Put the site behind HTTPS before real users sign in.');
+  if (!CFG.demo && !security.enabled) warn.push('MFA_KEY is missing. Authenticator setup and new admin access are unavailable.');
   if (!CFG.demo && !CFG.adminEmails.length) warn.push('ADMIN_EMAILS is empty: nobody can open the admin console.');
   try { if (fs.existsSync(path.join(ROOT, '.env')) && (fs.statSync(path.join(ROOT, '.env')).mode & 0o077)) { fs.chmodSync(path.join(ROOT, '.env'), 0o600); } } catch (e) { warn.push('Could not make .env private. Run: chmod 600 .env'); }
   if (process.getuid && process.getuid() === 0) warn.push('Running as the root user. Use a normal account (see docs/DEPLOY.md) so a bug can\'t touch the whole server.');

@@ -7,7 +7,7 @@ services:
     runtime: node
     plan: starter            # a paid plan is needed for the persistent disk below
     region: singapore        # closest Render region to India; change if your users are elsewhere
-    buildCommand: node --version   # nothing to build or install
+    buildCommand: npm ci --ignore-scripts && node scripts/vendor.js
     startCommand: node server/index.js
     healthCheckPath: /api/healthz
     autoDeployTrigger: checksPass  # redeploy after a push, once the GitHub tests pass
@@ -32,6 +32,10 @@ services:
         value: "true"
       # Render asks for these when you create the Blueprint:
       - key: ADMIN_EMAILS
+        sync: false
+      - key: MFA_KEY
+        sync: false
+      - key: JUROR_EMAILS
         sync: false
       - key: SMTP_HOST
         sync: false

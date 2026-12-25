@@ -2,8 +2,12 @@
 FROM node:24-alpine
 WORKDIR /app
 RUN apk add --no-cache restic clamav && mkdir -p /data && chown node:node /data
+COPY package*.json ./
+RUN npm ci --ignore-scripts --omit=dev
 COPY server ./server
 COPY public ./public
+COPY scripts/vendor.js ./scripts/vendor.js
+RUN node scripts/vendor.js
 COPY scripts/restore.js ./scripts/restore.js
 ENV NODE_ENV=production HOLDFAST_CONTAINER=1 HOST=0.0.0.0 DATA_DIR=/data PORT=3000 TRUST_PROXY=1 DEMO_MODE=false
 USER node

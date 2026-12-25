@@ -50,10 +50,11 @@ test('happy path: deposit, funding order, locked file, fund-next rule, completio
   assert.strictEqual(c.stake.amount, 4000);
   c = s.ok(s.act(s.F, c.id, { action: 'accept', agree: true }));
   assert.strictEqual(c.status, 'active');
-  assert.strictEqual(s.me(s.F).wallet, 6000);
+  assert.strictEqual(c.stake.status, 'pending'); assert.strictEqual(s.me(s.F).wallet, 10000);
   assert.strictEqual(s.act(s.F, c.id, { action: 'submit', milestoneId: c.milestones[0].id, checked: [0, 1], note: 'x', link: 'y' }).status, 400, 'cannot submit unfunded');
   assert.strictEqual(s.act(s.C, c.id, { action: 'fund', milestoneId: c.milestones[1].id }).status, 400, 'must fund in order');
   c = s.ok(s.act(s.C, c.id, { action: 'fund' }));
+  assert.strictEqual(c.stake.status, 'held'); assert.strictEqual(s.me(s.F).wallet, 6000);
   assert.strictEqual(c.escrowHeld, 10000);
   assert.strictEqual(s.act(s.F, c.id, { action: 'submit', milestoneId: c.milestones[0].id, checked: [0], note: 'x', link: 'y' }).status, 400, 'all checklist items required');
   const fid = s.upload(s.F);
@@ -112,6 +113,7 @@ test('freelancer abandonment: warning, removal, refund + deposit to client, reas
   let n = s.call(s.F, 'GET', '/api/me').body.notifications;
   assert.ok(n.some((x) => /Heartbeat warning/.test(x.text)));
   s.adv(3);
+  assert.strictEqual(s.call(s.C, 'GET', '/api/contracts/' + c.id).body.contract.status, 'active'); s.adv(1);
   c = s.call(s.C, 'GET', '/api/contracts/' + c.id).body.contract;
   assert.strictEqual(c.status, 'needs_freelancer');
   assert.strictEqual(c.stake.status, 'forfeited');
@@ -146,6 +148,7 @@ test('dispute ladder: negotiation → automated review → jury median → split
   c = s.ok(s.act(s.F, c.id, { action: 'escalate', milestoneId: mid }));
   assert.strictEqual(c.milestones[0].dispute.stage, 'jury');
   c = s.ok(s.act(s.A, c.id, { action: 'vote', milestoneId: mid, freelancerPct: 70, note: 'mostly delivered' }));
+  assert.strictEqual(c.milestones[0].dispute.stage, 'decision'); s.adv(2.1); c = s.call(s.C, 'GET', '/api/contracts/' + c.id).body.contract;
   assert.strictEqual(c.milestones[0].status, 'resolved'); // only 1 arbitrator in demo → jury size 1
   assert.strictEqual(c.milestones[0].dispute.outcome.toFreelancer, 7000);
   conserved(s, start);

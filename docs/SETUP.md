@@ -6,7 +6,7 @@ This guide needs no coding. For a quick start from a terminal, see the [README](
 
 1. **Install Node.js 22.16 or newer** (one time). Go to https://nodejs.org, download the **LTS** version and install it with the default options.
 2. **Get the code.** On the [repository page](https://github.com/shandi1ya/holdfast), click **Code → Download ZIP** and unzip it anywhere, for example your Desktop.
-3. **Start it**
+3. Run `npm ci --ignore-scripts` in the project folder after downloading or updating it. **Start it**
    - **Windows:** open the `scripts` folder and double-click `start-windows.bat`
    - **Mac:** open the `scripts` folder, right-click `start-mac.command` → Open (the first time macOS asks you to confirm)
    - **Any computer:** open a terminal in this folder and type `npm start`
@@ -48,7 +48,7 @@ How it stays secure: the server checks a random "state" value to block forged si
 |---|---|
 | Normal job | Client creates a contract → freelancer accepts → client funds milestone 1 → freelancer submits → client approves (and funds the next one) |
 | Client ghosts | Freelancer submits → switch to nobody and press **+1 week** → payment auto-releases; the client's trust score drops |
-| Freelancer abandons | Client funds a milestone → press **+1 week** with no check-ins → freelancer is removed, the client gets the escrow back plus the deposit → client reassigns the work to Kabir, who gets the handover pack |
+| Freelancer abandons | Client funds a milestone → advance nine days with no check-ins → freelancer is removed, the client gets the escrow back plus the deposit → client reassigns the work to Kabir, who gets the handover pack |
 | Dispute | Client disputes a submission → both sides make offers → "Ask for evidence review" → reject it to send it to the jury → log in as Meera (arbitrator) and vote |
 | Tamper-proof log | Open any contract → Records → Activity log → **Verify chain** |
 
@@ -59,10 +59,10 @@ How it stays secure: the server checks a random "state" value to block forged si
 - **"Done when" checklists** and a fixed number of **revision rounds** are agreed up front.
 - **Review window** (default 7 days): client silence means auto-release.
 - **Locked deliverables:** the client sees previews; full files and links unlock only on payment.
-- **Freelancer deposit** (default 10%): returned at the end, forfeited to the client if the freelancer abandons funded work. Waived for freelancers with 3+ clean completions.
-- **Heartbeat** (default 7 days): a warning at half-time, removal at the limit. For the client: if they leave the next milestone unfunded that long, the freelancer can close the contract and collect the cancellation fee.
+- **Freelancer deposit** (5% builder default, held at first funding) is returned at the end, forfeited to the client if the freelancer abandons funded work. Waived for freelancers with 3+ clean completions.
+- **Heartbeat** (default 7 days): a warning at half-time, a final day of grace before removal. For the client: if they leave the next milestone unfunded that long, the freelancer can close the contract and collect the cancellation fee.
 - **Handover pack:** all check-ins pass to the next freelancer.
-- **Dispute ladder:** negotiation → automated evidence review (rule-based, explained point by point) → jury of arbitrators (median vote) → split payout.
+- **Dispute ladder:** negotiation → automated evidence review (rule-based, explained point by point) → jury of arbitrators (median vote) → 48 hours to appeal → split payout or a new panel. Incomplete panels leave funds on hold.
 - **Two-sided reputation:** freelancers are scored on on-time rate, completions and abandonments; clients on approval speed, ignored reviews and ghosting.
 - **Tamper-evident log:** every event is SHA-256 hash-chained.
 

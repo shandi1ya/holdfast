@@ -128,7 +128,7 @@
     // An admin must be on the ADMIN_EMAILS list (or be the demo admin) AND have confirmed that email.
     // So signing up with an admin's address before they do gets you nothing.
     function isAdmin(u) {
-      return !!(u && u.role === 'admin' && u.emailVerified && !u.frozen && !u.deleted &&
+      return !!(u && u.role === 'admin' && (!deps.requireAdminMfa || u.mfa) && u.emailVerified && !u.frozen && !u.deleted &&
         (adminEmails.indexOf(u.email) >= 0 || (DEMO && /@demo\.in$/.test(u.email))));
     }
     var DUMMY_SALT = 's2$dummy-salt-for-timing';
@@ -153,6 +153,8 @@
     var PREF_KEYS = ['invite', 'deadline', 'dispute', 'message', 'activity'];
     function prefs(u) { var p = u.prefs || {}; var out = {}; PREF_KEYS.forEach(function (k) { out[k] = p[k] !== false; }); return out; }
     function categorize(text) {
+      if (/security|new device/i.test(text)) return 'security';
+      if (/payment|released|funded|deposit/i.test(text) && !/reminder|warning/i.test(text)) return 'payment';
       if (/invited you|take over/i.test(text)) return 'invite';
       if (/dispute|jury|settlement/i.test(text)) return 'dispute';
       if (/message from/i.test(text)) return 'message';
@@ -163,10 +165,10 @@
       if (!userId) return;
       var u = store.users[userId];
       if (!u || u.deleted) return;
-      store.notifications.push({ id: nextId('n'), userId: userId, text: text, contractId: contractId || null, at: now(), read: false });
+      store.notifications.push({ id: nextId('n'), userId: userId, text: text, category: cat || categorize(text), contractId: contractId || null, at: now(), read: false });
       if (store.notifications.length > 5000) store.notifications.splice(0, store.notifications.length - 5000);
       cat = cat || categorize(text);
-      if (prefs(u)[cat] && u.emailVerified) {
+      if ((prefs(u)[cat] || (cat === 'payment' && prefs(u).activity)) && u.emailVerified) {
         (store.emailQueue[userId] = store.emailQueue[userId] || []).push({ text: text, contractId: contractId || null, at: realNow() });
       }
       emit([userId]);
@@ -196,7 +198,8 @@
       var u = store.users[userId];
       if (!u) return;
       u.wallet = (u.wallet || 0) + amount;
-      store.txns.push({ id: nextId('t'), userId: userId, amount: amount, reason: reason, contractId: contractId || null, at: now(), balance: u.wallet });
+      need(Number.isSafeInteger(u.wallet) && u.wallet >= 0, 'Invalid wallet balance');
+      store.txns.push({ id: nextId('t'), userId: userId, amount: amount, postings: [{ account: 'wallet:' + userId, amount: amount }, { account: contractId ? 'contract:' + contractId : 'practice:issuance', amount: -amount }], reason: reason, contractId: contractId || null, at: now(), balance: u.wallet });
     }
     function log(c, actorId, type, detail) {
       var prev = c.log.length ? c.log[c.log.length - 1].hash : 'GENESIS';
@@ -211,15 +214,18 @@
       if (c.clientId === user.id) return 'client';
       if (c.freelancerId === user.id) return 'freelancer';
       if (c.status === 'invited' && !c.freelancerId && c.invitedEmail === user.email && user.role === 'freelancer') return 'invitee';
-      if (user.role === 'arbitrator' && c.milestones.some(function (m) { return m.dispute && ((m.dispute.jurors || []).indexOf(user.id) >= 0 || m.dispute.votes.some(function (v) { return v.by === user.id; })); })) return 'juror';
+      if (approvedJuror(user) && c.milestones.some(function (m) { return m.dispute && ((m.dispute.jurors || []).indexOf(user.id) >= 0 || m.dispute.votes.some(function (v) { return v.by === user.id; })); })) return 'juror';
       if (c.previousFreelancers.indexOf(user.id) >= 0) return 'former';
       return null;
     }
     function touch(c, role) {
       if (role !== 'client' && role !== 'freelancer') return;
       c.lastActive[role] = now();
-      if (role === 'freelancer') c.warnedFreelancer = false;
+      if (role === 'freelancer') { c.warnedFreelancer = false; c.graceWarned = false; }
       if (role === 'client') c.warnedClient = false;
+    }
+    function canPause(c) {
+      return c.milestones.some(isWorking) && !c.milestones.some(function (m) { return ['disputed', 'submitted'].includes(m.status); });
     }
     function isWorking(m) { return m.status === 'funded' || m.status === 'revision'; }
     // When did it become the client's turn to fund? (their last action, or the last payout, whichever is later)
@@ -228,7 +234,7 @@
       c.milestones.forEach(function (m) { if (m.releasedAt && m.releasedAt > last) last = m.releasedAt; });
       return last;
     }
-    function totalOf(c) { return c.milestones.reduce(function (s, m) { return s + m.amount; }, 0); }
+    function totalOf(c) { return c.milestones.filter(m=>!m.removedByChange).reduce(function (s, m) { return s + m.amount; }, 0); }
     function escrowHeld(c) {
       return c.milestones.reduce(function (s, m) {
         return s + ((m.status === 'funded' || m.status === 'revision' || m.status === 'submitted' || m.status === 'disputed') ? m.amount : 0);
@@ -261,6 +267,7 @@
     }
 
     function returnStake(c, reason) {
+      if (c.stake.status === 'pending') c.stake.status = 'none';
       if (c.stake.status === 'held') {
         txn(c.stake.holderId, c.stake.amount, 'Deposit returned: ' + c.title, c.id);
         c.stake.status = 'returned';
@@ -271,8 +278,9 @@
     function checkComplete(c) {
       var done = c.milestones.every(function (m) { return m.status === 'released' || m.status === 'resolved' || m.status === 'cancelled'; });
       if (!done) return;
-      var anyCancelled = c.milestones.some(function (m) { return m.status === 'cancelled'; });
+      var anyCancelled = c.milestones.some(function (m) { return m.status === 'cancelled' && !m.removedByChange; });
       if (c.status === 'active' || c.status === 'needs_freelancer') {
+        c.changeRequest = null;
         c.status = anyCancelled ? 'ended_early' : 'completed';
         c.endedAt = now();
         returnStake(c, 'contract finished');
@@ -302,11 +310,12 @@
         }
       }
       c.abandonments.push({ freelancerId: fid, at: now(), reason: reason, forfeited: forfeited, refunded: refunded });
-      c.previousFreelancers.push(fid);
+      if (c.stake.status==='pending') c.stake.status='none';
+      c.changeRequest = null; c.previousFreelancers.push(fid);
       c.freelancerId = null;
       c.status = 'needs_freelancer';
       log(c, reason === 'inactive' ? 'system' : fid, 'freelancer_left',
-        userName(fid) + (reason === 'inactive' ? ' was inactive for ' + c.terms.inactivityDays + ' days and was removed' : ' withdrew from the contract') +
+        userName(fid) + (reason === 'inactive' ? ' was inactive for ' + (c.terms.inactivityDays+(c.terms.graceDays||0)) + ' days and was removed' : ' withdrew from the contract') +
         (refunded ? '. ' + money(refunded) + ' escrow refunded to client' : '') + (forfeited ? '. ' + money(c.stake.amount) + ' deposit forfeited to client' : ''));
       notify(c.clientId, userName(fid) + (reason === 'inactive' ? ' went inactive' : ' withdrew') + ' on "' + c.title + '". Your escrow' + (forfeited ? ' and their deposit' : '') + ' came back to you. You can reassign the work — the handover pack stays.', c.id);
       notify(fid, 'You were removed from "' + c.title + '"' + (forfeited ? ' and your deposit was forfeited' : ''), c.id);
@@ -450,21 +459,38 @@
         var c = store.contracts[k];
         c.milestones.forEach(function (m) {
           var d = m.dispute;
+          if (d && d.stage === 'decision' && m.status === 'disputed' && t >= d.appealUntil) {
+            resolveDispute(c, m, d.proposed, 'jury decision after the appeal window');
+            return;
+          }
           if (!d || d.stage !== 'jury' || m.status !== 'disputed') return;
           if (!d.jurors) d.jurors = [];
+          d.jurors = d.jurors.filter(id=>approvedJuror(store.users[id]) || d.votes.some(v=>v.by===id));
           if (d.jurors.length < 3) fillJury(c, m);
           if (t >= d.juryDeadline) {
-            if (d.votes.length) juryResolve(c, m, 'jury decision after the voting deadline (median of ' + d.votes.length + ' vote' + (d.votes.length > 1 ? 's' : '') + ')');
-            else {
-              log(c, 'system', 'jury_timeout', m.title + ' — no arbitrator voted in time, so the evidence review recommendation was applied');
-              resolveDispute(c, m, d.review ? d.review.recommendedPct : 50, 'evidence review applied (no jury vote in time)');
-            }
+            const voters = d.votes.map(function (v) { return v.by; });
+            var absent = d.jurors.filter(id=>!voters.includes(id));
+            d.recused = d.recused || [];
+            var excluded = d.recused.slice();
+            d.recused.push(...absent);
+            d.jurors = voters; d.juryDeadline = t + 7 * DAY;
+            fillJury(c, m);
+            d.recused = excluded;
+            if (d.jurors.length < 3) fillJury(c,m);
+            log(c, 'system', 'jury_timeout', 'Waiting for independent votes. No automatic settlement.');
+            [c.clientId, c.freelancerId].forEach(function (id) { notify(id, 'Jury incomplete. Funds remain frozen for "' + m.title + '".', c.id, 'dispute'); });
           }
         });
       });
       Object.keys(store.contracts).forEach(function (k) {
         var c = store.contracts[k];
         if (['active', 'needs_freelancer'].indexOf(c.status) < 0) return;
+        if (c.pause) {
+          if (t < c.pause.until) return;
+          delete c.pause;
+          log(c, 'system', 'resumed', 'Agreed pause ended. Work resumed.');
+          [c.clientId, c.freelancerId].forEach(function (id) { notify(id, 'Work resumed on "' + c.title + '"', c.id); });
+        }
         var D = c.terms;
         c.milestones.forEach(function (m) {
           // 1. client ghosting protection: auto-release after the review window
@@ -496,8 +522,11 @@
         if (c.freelancerId && working.length) {
           var since = Math.max(c.lastActive.freelancer || 0, Math.max.apply(null, working.map(function (m) { return m.fundedAt || 0; })));
           var idle = t - since;
-          if (idle > D.inactivityDays * DAY) {
+          if (idle > (D.inactivityDays + (D.graceDays || 0)) * DAY) {
             abandon(c, 'inactive');
+          } else if (idle > D.inactivityDays * DAY && !c.graceWarned) {
+            c.graceWarned = true;
+            notify(c.freelancerId, 'Final grace period on "' + c.title + '". Post a check-in before removal.', c.id, 'deadline');
           } else if (idle > D.inactivityDays / 2 * DAY && !c.warnedFreelancer) {
             c.warnedFreelancer = true;
             log(c, 'system', 'inactivity_warning', userName(c.freelancerId) + ' has been inactive for ' + Math.floor(idle / DAY) + ' days');
@@ -523,9 +552,9 @@
     function viewContract(c, user) {
       var role = roleOf(c, user);
       var t = now();
-      var clientView = role === 'client';
+      var clientView = !['juror','freelancer'].includes(role) && !isAdmin(user);
       var out = JSON.parse(JSON.stringify(c));
-      out.myRole = role;
+      delete out.receipts; out.myRole = role;
       out.client = publicUser(c.clientId);
       out.freelancer = c.freelancerId ? publicUser(c.freelancerId) : null;
       out.total = totalOf(c);
@@ -540,14 +569,17 @@
         (m.submissions || []).forEach(function (s) {
           s.previewFile = fileMeta(s.previewFileId);
           s.fullFile = fileMeta(s.fullFileId);
-          if (clientView && !unlocked) { s.fullFile = s.fullFileId ? { locked: true, name: s.fullFile && s.fullFile.name } : null; s.fullFileId = null; s.link = s.link ? 'locked' : ''; }
+          if ((clientView || (role==='juror' && !(m.dispute?.jurors || []).includes(user.id)) || (role==='freelancer' && s.by && s.by!==user.id)) && !unlocked) { s.fullFile = s.fullFileId ? { locked: true, name: s.fullFile && s.fullFile.name } : null; s.fullFileId = null; s.link = s.link ? 'locked' : ''; }
         });
         if (m.status === 'submitted') m.autoReleaseAt = m.submittedAt + c.terms.reviewDays * DAY;
-        if (m.dispute) m.dispute.votes.forEach(function (v) { v.byName = userName(v.by); if (role !== 'juror' && m.dispute.stage !== 'resolved') v.note = v.note; });
         if (m.dispute) {
           m.dispute.jurySize = (m.dispute.jurors || []).length;
           m.dispute.iVoted = m.dispute.votes.some(function (v) { return v.by === user.id; });
           m.dispute.iAmJuror = (m.dispute.jurors || []).indexOf(user.id) >= 0;
+          m.dispute.required = DEMO ? Math.max(1, m.dispute.jurySize) : 3;
+          m.dispute.votes = m.dispute.votes.map(function (v, i) {
+            return ['decision','resolved'].includes(m.dispute.stage) ? { byName: 'Juror ' + (i + 1), freelancerPct: v.freelancerPct, note: v.note } : { received: true };
+          });
           delete m.dispute.jurors; delete m.dispute.recused;   // jurors stay anonymous to the parties
         }
       });
@@ -566,7 +598,7 @@
       var working = c.milestones.filter(isWorking);
       if (c.status === 'active' && c.freelancerId && working.length) {
         var since = Math.max(c.lastActive.freelancer || 0, Math.max.apply(null, working.map(function (m) { return m.fundedAt || 0; })));
-        out.freelancerDeadline = since + c.terms.inactivityDays * DAY;
+        out.freelancerDeadline = since + (c.terms.inactivityDays + (c.terms.graceDays || 0)) * DAY;
       }
       var busy = c.milestones.some(function (m) { return isWorking(m) || m.status === 'submitted' || m.status === 'disputed'; });
       var unfunded = c.milestones.filter(function (m) { return m.status === 'unfunded'; });
@@ -597,7 +629,8 @@
           return (m.submissions || []).some(function (s) {
             if (s.previewFileId === fileId) return true;
             if (s.fullFileId !== fileId) return false;
-            if (role === 'juror' || role === 'freelancer') return true;
+            if (role === 'juror') return (m.dispute?.jurors || []).includes(user.id);
+            if (role === 'freelancer') return false;
             return m.status === 'released' || (m.status === 'resolved' && m.fullUnlocked);
           });
         });
@@ -649,6 +682,7 @@
       var T = b.terms || {};
       function term(v, lo, hi, def, label) { var n = int(v); if (isNaN(n)) n = def; need(n >= lo && n <= hi, label + ' must be ' + lo + '–' + hi); return n; }
       var terms = {
+        proof: !DEMO || T.proof === true, graceDays: 1, depositOnFunding: true,
         stakePct: term(T.stakePct, 0, 30, 10, 'Freelancer deposit %'),
         reviewDays: term(T.reviewDays, 1, 30, 7, 'Review window'),
         inactivityDays: term(T.inactivityDays, 2, 60, 7, 'Inactivity limit'),
@@ -686,7 +720,46 @@
       function active() { need(c.status === 'active', 'The contract is not active'); }
       var other = role === 'client' ? c.freelancerId : c.clientId;
 
+      if (c.pause && a !== 'message' && a !== 'markRead') fail(409, 'This project is paused until ' + new Date(c.pause.until).toISOString());
       switch (a) {
+        case 'pin':
+        case 'resolvePin': {
+          asParty(); active();
+          need(m && ['submitted', 'revision'].includes(m.status), 'Feedback is closed');
+          var version = m.submissions.find(function (v) { return v.id && v.id === b.versionId; });
+          need(version && version.previewFileId, 'Choose a preview version');
+          if (a === 'pin') {
+            var pinText = str(b.text, 600);
+            need(pinText && version.pins.length < 100, 'Add a comment. Maximum 100 per version.');
+            need([b.x,b.y].every(function (v) { return Number.isFinite(v) && v >= 0 && v <= 1; }) && Number.isInteger(b.page) && b.page > 0 && b.page <= 10000, 'Invalid position');
+            version.pins.push({ id: nextId('pin'), x: b.x, y: b.y, page: b.page, text: pinText, by: user.id, at: now(), resolved: false });
+          } else {
+            var pin = version.pins.find(function (x) { return x.id === b.pinId; });
+            need(pin && typeof b.resolved === 'boolean', 'Choose a comment');
+            pin.resolved = b.resolved;
+          }
+          log(c, user.id, a, m.title + ' · ' + (a === 'pin' ? pinText : b.resolved ? 'Feedback resolved' : 'Feedback reopened'));
+          notify(other, 'Feedback updated on "' + m.title + '"', c.id);
+          break;
+        }
+        case 'appeal': {
+          asParty();
+          need(m && m.dispute && m.dispute.stage === 'decision' && !m.dispute.appeal, 'No decision to appeal');
+          var decision = m.dispute;
+          var grounds = str(b.reason, 1500); need(grounds, 'Explain why a second review is needed');
+          decision.appeal = { at: now(), reason: grounds, proposed: decision.proposed, reasons: decision.votes.map(function (v) { return v.note; }) };
+          if (DEMO && !findByEmail('appeal@demo.in')) {
+            var reviewer=createUser('Sam Roy','appeal@demo.in','arbitrator',{emailVerified:true,appealsOnly:true});
+            reviewer.salt='demo-appeal'; reviewer.pass=hashPassword('demo123',reviewer.salt);
+          }
+          decision.recused = (decision.recused || []).concat(decision.jurors);
+          decision.jurors = []; decision.votes = []; decision.stage = 'jury'; decision.juryDeadline = now() + 7 * DAY;
+          delete decision.appealUntil; delete decision.proposed;
+          fillJury(c, m);
+          log(c, user.id, 'appeal', 'Requested a separate review panel: ' + grounds);
+          notify(other, 'Appeal filed on "' + m.title + '". Funds remain held.', c.id, 'dispute');
+          break;
+        }
         case 'accept': {
           need(role === 'invitee', 'This invitation is not for you', 403);
           needVerified(user);
@@ -697,8 +770,8 @@
           var waived = rep.depositWaived;
           if (amt > 0 && !waived) {
             need(user.wallet >= amt, 'You need ' + money(amt) + ' in your wallet for the deposit (you have ' + money(user.wallet) + ')');
-            txn(user.id, -amt, 'Deposit held in escrow: ' + c.title, c.id);
-            c.stake = { amount: amt, status: 'held', holderId: user.id, waived: false };
+            if (!c.terms.depositOnFunding) txn(user.id, -amt, 'Deposit held in escrow: ' + c.title, c.id);
+            c.stake = { amount: amt, status: c.terms.depositOnFunding ? 'pending' : 'held', holderId: user.id, waived: false };
           } else {
             c.stake = { amount: 0, status: 'none', holderId: user.id, waived: waived && amt > 0 };
           }
@@ -707,7 +780,7 @@
           agree(c, user, 'freelancer', ctx);
           c.lastActive.freelancer = now();
           c.lastActive.client = now();
-          log(c, user.id, 'accepted', user.name + ' accepted' + (c.stake.status === 'held' ? ' and placed a ' + money(amt) + ' deposit in escrow' : (c.stake.waived ? ' (deposit waived — trusted freelancer)' : '')));
+          log(c, user.id, 'accepted', user.name + ' accepted' + (c.stake.status === 'pending' ? '. Deposit due on first funding: ' + money(amt) : c.stake.status === 'held' ? ' and placed a ' + money(amt) + ' deposit in escrow' : (c.stake.waived ? ' (deposit waived — trusted freelancer)' : '')));
           notify(c.clientId, user.name + ' accepted "' + c.title + '". Fund the first milestone to start work.', c.id);
           break;
         }
@@ -736,6 +809,13 @@
           var note = str(b.note, 3000); need(note, 'Describe what you are delivering');
           var sub = { at: now(), note: note, link: str(b.link, 500), previewFileId: ownFile(user, b.previewFileId), fullFileId: ownFile(user, b.fullFileId) };
           need(sub.previewFileId || sub.fullFileId || sub.link, 'Attach a preview, a deliverable file or a link');
+          if (c.terms.proof) {
+            need(sub.previewFileId && (sub.fullFileId || /^https:\/\/[^\s/]+/i.test(sub.link)), 'Include a reviewable preview and a final file or HTTPS delivery link.');
+            if (sub.link) need(/^https:\/\/[^\s/]+/i.test(sub.link),'Use an HTTPS delivery link');
+            need(sub.previewFileId !== sub.fullFileId, 'Use a separate preview file.');
+            need(/^(image\/(png|jpeg|webp|gif)|application\/pdf|text\/plain)\b/.test(store.files[sub.previewFileId].type), 'Use an image, PDF or plain text preview.');
+          }
+          sub.by = user.id; sub.id = nextId('v'); sub.pins = [];
           m.checklist.forEach(function (it) { it.done = true; });
           if (!m.submissions.length) m.onTime = now() <= m.dueAt;
           m.submissions.push(sub);
@@ -746,7 +826,7 @@
         }
         case 'approve': {
           asClient(); need(m && m.status === 'submitted', 'Nothing to approve');
-          var next = c.milestones[m.idx + 1];
+          var next = c.milestones.slice(m.idx+1).find(x=>!x.removedByChange);
           var nextUnfunded = next && next.status === 'unfunded' && c.status === 'active';
           if (nextUnfunded) {
             if (b.fundNext) {
@@ -775,7 +855,7 @@
           var rn = str(b.note, 2000); need(rn, 'Explain what needs to change, referring to the checklist');
           m.revisionsUsed++;
           m.revisionNotes.push({ at: now(), note: rn });
-          m.status = 'revision';
+          m.status = 'revision'; c.lastActive.freelancer = now(); c.warnedFreelancer = false; c.graceWarned = false;
           log(c, user.id, 'revision_requested', m.title + ' — revision ' + m.revisionsUsed + '/' + m.revisionsAllowed + ': ' + rn);
           notify(c.freelancerId, 'Revision requested on "' + m.title + '" (' + m.revisionsUsed + '/' + m.revisionsAllowed + ')', c.id);
           break;
@@ -839,8 +919,8 @@
           var vp = int(b.freelancerPct); need(vp >= 0 && vp <= 100, 'Vote a split between 0 and 100%');
           var vn = str(b.note, 1000); need(vn, 'Give a short reason');
           m.dispute.votes.push({ by: user.id, freelancerPct: vp, note: vn, at: now() });
-          log(c, user.id, 'jury_vote', 'A juror voted (' + m.dispute.votes.length + ' of ' + m.dispute.jurors.length + ')');
-          if (m.dispute.votes.length >= m.dispute.jurors.length) juryResolve(c, m, 'jury decision (median of ' + m.dispute.votes.length + ' vote' + (m.dispute.votes.length > 1 ? 's' : '') + ')');
+          log(c, 'system', 'jury_vote', 'A juror voted (' + m.dispute.votes.length + ' of ' + m.dispute.jurors.length + ')');
+          if (m.dispute.votes.length >= (DEMO ? m.dispute.jurors.length : 3)) juryResolve(c, m, 'jury decision (median of ' + m.dispute.votes.length + ' vote' + (m.dispute.votes.length > 1 ? 's' : '') + ')');
           break;
         }
         case 'recuse': {
@@ -939,10 +1019,21 @@
           asParty(); active();
           need(!c.changeRequest, 'There is already a change waiting for an answer.');
           var ch = b.change || {}, type = ch.type, summary, data = {};
-          if (type === 'add') {
+          if (type === 'pause') {
+            need(canPause(c), 'Pause only while work is in progress and no submission or dispute is pending.');
+            need(Number.isInteger(ch.days) && ch.days >= 1 && ch.days <= 14, 'Pause for 1–14 days');
+            data.days = ch.days;
+            summary = 'Pause work for ' + ch.days + ' days. Delivery and inactivity deadlines move by the same amount.';
+          } else if (type === 'add') {
             need(c.milestones.length < 20, 'A contract can have at most 20 milestones');
             data.milestone = buildMilestone(ch, c.milestones.length);
-            summary = 'Add milestone "' + data.milestone.title + '" (' + money(data.milestone.amount) + ', ' + data.milestone.dueDays + ' days)';
+            if (ch.source != null) {
+              var originals = ch.revision ? findMilestone(c,ch.revision).revisionNotes : c.messages;
+              need(Number.isInteger(ch.source) && originals[ch.source], 'Choose a project message or revision');
+              if(ch.revision) data.milestone.revision = ch.revision;
+              data.milestone.source = ch.source;
+            }
+            summary = 'Add milestone "' + data.milestone.title + '" (' + money(data.milestone.amount) + ', ' + data.milestone.dueDays + ' days, ' + data.milestone.revisionsAllowed + ' revisions). Done when ' + data.milestone.checklist.map(x=>x.text).join(', ');
           } else if (type === 'edit' || type === 'remove') {
             var tm = findMilestone(c, ch.milestoneId);
             need(tm.status === 'unfunded', 'Only milestones that aren\'t funded yet can be ' + (type === 'edit' ? 'changed' : 'removed') + '. Money in escrow stays as agreed.');
@@ -982,6 +1073,14 @@
           c.changes = c.changes || [];
           if (b.accept === true) {
             need(c.status === 'active', 'The contract is not active');
+            if (cr.type === 'pause') {
+              need(canPause(c), 'The work has changed. Decline this pause request.');
+              var duration = cr.data.days * DAY;
+              c.pause = { start: now(), until: now() + duration, days: cr.data.days };
+              c.milestones.filter(isWorking).forEach(function (x) { x.dueAt += duration; });
+              c.lastActive.freelancer = c.pause.until;
+              c.graceWarned = false; c.warnedFreelancer = false;
+            }
             if (cr.type === 'add') { var added = cr.data.milestone; added.idx = c.milestones.length; c.milestones.push(added); }
             if (cr.type === 'remove') { var rm = findMilestone(c, cr.data.milestoneId); need(rm.status === 'unfunded', 'That milestone has been funded since; the change no longer applies'); rm.status = 'cancelled'; rm.removedByChange = true; }
             if (cr.type === 'edit') { var ed = findMilestone(c, cr.data.milestoneId); need(ed.status === 'unfunded', 'That milestone has been funded since; the change no longer applies'); Object.keys(cr.data.fields).forEach(function (k) { ed[k] = cr.data.fields[k]; }); }
@@ -1022,20 +1121,24 @@
         }
         default: fail(400, 'Unknown action');
       }
-      touch(c, role);
+      if (!c.pause && a !== 'pin' && a !== 'resolvePin') touch(c, role);
       emit([c.clientId, c.freelancerId]);
       return viewContract(c, user);
     }
 
     /* ---------------- jury: random, conflict-checked, anonymous ---------------- */
     function domainOf(e) { return String(e || '').split('@')[1] || ''; }
+    function approvedJuror(u) {
+      return u && u.role==='arbitrator' && u.emailVerified && !u.frozen && !u.deleted &&
+        (DEMO || (deps.jurorEmails || []).includes(u.email));
+    }
     function fillJury(c, m) {
       var d = m.dispute;
       d.jurors = d.jurors || []; d.recused = d.recused || [];
       var parties = [c.clientId, m.deliveredBy || c.freelancerId].filter(Boolean);
       var partyDomains = parties.map(function (id) { return domainOf(store.users[id] && store.users[id].email); }).filter(function (x) { return x && FREE_MAIL.indexOf(x) < 0; });
       var pool = Object.keys(store.users).map(function (k) { return store.users[k]; }).filter(function (u) {
-        return u.role === 'arbitrator' && !u.frozen && !u.deleted && parties.indexOf(u.id) < 0 && d.jurors.indexOf(u.id) < 0 && d.recused.indexOf(u.id) < 0 &&
+        return approvedJuror(u) && (!u.appealsOnly || d.appeal) && parties.indexOf(u.id) < 0 && d.jurors.indexOf(u.id) < 0 && d.recused.indexOf(u.id) < 0 &&
           partyDomains.indexOf(domainOf(u.email)) < 0 && !parties.some(function (p) { return isBlocked(p, u.id); });
       });
       // shuffle
@@ -1048,7 +1151,12 @@
     function juryResolve(c, m, how) {
       var sorted = m.dispute.votes.map(function (v) { return v.freelancerPct; }).sort(function (x, y) { return x - y; });
       var mid = sorted.length % 2 ? sorted[(sorted.length - 1) / 2] : (sorted[sorted.length / 2 - 1] + sorted[sorted.length / 2]) / 2;
-      resolveDispute(c, m, mid, how);
+      if (m.dispute.appeal) return resolveDispute(c, m, mid, 'independent appeal decision');
+      m.dispute.proposed = Math.round(mid);
+      m.dispute.appealUntil = now() + 2 * DAY;
+      m.dispute.stage = 'decision';
+      log(c, 'system', 'decision', how + '. Proposed ' + Math.round(mid) + '% to freelancer. 48 hours to appeal.');
+      [c.clientId, c.freelancerId].forEach(function (id) { notify(id, 'Proposed split for "' + m.title + '". You have 48 hours to appeal.', c.id, 'dispute'); });
     }
 
     // If an action fails halfway, put everything back exactly as it was.
@@ -1066,6 +1174,13 @@
       }
     }
     function fundOne(c, target, user) {
+      if (c.stake.status === 'pending') {
+        var worker = store.users[c.freelancerId];
+        need(worker && worker.wallet >= c.stake.amount, 'Ask the freelancer to make their agreed deposit available before funding.');
+        txn(worker.id, -c.stake.amount, 'Deposit held in escrow: ' + c.title, c.id);
+        c.stake.status = 'held';
+        notify(worker.id, 'Your agreed deposit of ' + money(c.stake.amount) + ' is now held.', c.id);
+      }
       txn(user.id, -target.amount, 'Funded escrow: ' + target.title, c.id);
       target.status = 'funded';
       target.fundedAt = now();
@@ -1093,7 +1208,16 @@
       u._sessionKey = key;
       return u;
     }
+    function securityNotice(u,text) {
+      notify(u.id,text+'. Check your devices in Settings.',null,'security');
+      if (u.emailVerified && mailAllowed(u,'security')) sendMail(u.email,'Holdfast account security',text+'. Check your devices at '+link('settings')+' and reset your password if this was unexpected.');
+    }
     function newSession(u, ctx) {
+      if (deps.security && ctx && ctx.ua) {
+        var device=sha256(String(ctx.ua).slice(0,200));
+        if (u.knownDevices && !u.knownDevices.includes(device)) securityNotice(u,'Sign-in from a new browser');
+        u.knownDevices=[device].concat((u.knownDevices || []).filter(x=>x!==device)).slice(0,10);
+      }
       var token = randomId() + randomId() + randomId() + randomId();
       var t = realNow();
       store.sessions[sessKey(token)] = { id: randomId().slice(0, 10), userId: u.id, created: t, lastSeen: t, exp: t + SESSION_IDLE, ip: (ctx && ctx.ip) || null, ua: ctx && ctx.ua ? String(ctx.ua).slice(0, 200) : null };
@@ -1196,7 +1320,7 @@
       need(safeEqual(String(p.bind || ''), String((ctx && ctx.oauthBind) || '')), 'This Google sign-in was started in a different browser. Please try again.', 400);
       return p;
     }
-    function login(email, pw, ctx) {
+    function login(email, pw, ctx, otp) {
       var u = findByEmail(email);
       if (u && u.loginLock && u.loginLock.until > realNow()) fail(429, 'Too many failed attempts. Try again in ' + Math.ceil((u.loginLock.until - realNow()) / 60000) + ' minutes, or reset your password.');
       need(!(u && !u.pass && u.googleId), 'This account signs in with Google. Use "Continue with Google".', 400);
@@ -1209,6 +1333,7 @@
         fail(401, 'Wrong email or password');
       }
       need(!u.frozen, 'This account is suspended: ' + (u.frozen && u.frozen.reason), 403);
+      if (u.mfa) need(deps.security && deps.security.check(u,otp),'Enter a fresh authenticator code or an unused recovery code. After five failures wait ten minutes.',403);
       delete u.loginLock;
       // upgrade passwords saved with the older, weaker settings the next time their owner logs in
       if (String(u.salt).indexOf('s2$') !== 0 && !/^demo-/.test(u.salt)) setPassword(u, String(pw));
@@ -1217,6 +1342,7 @@
     function meView(u) {
       var notes = store.notifications.filter(function (n) { return n.userId === u.id; }).slice(-50).reverse();
       return {
+        security: deps.security ? {enabled:deps.security.enabled,mfa:!!u.mfa,remaining:u.mfa ? u.mfa.recovery.length : 0,passkey:!!u.passkey,readOnly:(deps.readOnlyAdmins || []).includes(u.email)} : null,
         isAdmin: isAdmin(u),
         user: { id: u.id, name: u.name, email: u.email, role: u.role, wallet: u.wallet, google: !!u.googleId, hasPassword: !!u.pass, emailVerified: !!u.emailVerified, pendingEmail: u.pendingEmail || null },
         reputation: reputation(u.id), notifications: notes, unread: notes.filter(function (n) { return !n.read; }).length, now: now(),
@@ -1284,6 +1410,7 @@
           if (gp.kind === 'login') {
             var gl = store.users[gp.userId];
             need(gl && !gl.frozen && !gl.deleted, 'This account can\'t sign in', 403);
+            need(!gl.mfa, 'Use your password or passkey and authenticator code.',403);
             delete store.oauthPending[body.code]; return ok({ token: newSession(gl, ctx) });
           }
           return ok({ signup: true, name: gp.profile.name, email: gp.profile.email });
@@ -1298,7 +1425,7 @@
           return ok({ token: newSession(gu, ctx) });
         }
         if (route('POST', 'register')) { u = register(body, ctx); return ok({ token: newSession(u, ctx), verifyEmailSent: true }); }
-        if (route('POST', 'login')) return ok({ token: login(body.email, body.password, ctx) });
+        if (route('POST', 'login')) return ok({ token: login(body.email, body.password, ctx, body.otp) });
         if (route('POST', 'verify')) {
           var vt = useToken('verify', body.token), vu = store.users[vt.userId];
           need(vu && !vu.deleted, 'Account not found', 404);
@@ -1337,6 +1464,32 @@
 
         /* ----- signed in ----- */
         u = authed(token, ctx);
+        var sensitive = M === 'POST' && (r[0]==='admin' || r[0]==='wallet' ||
+          (r[0]==='account' && ['password','email','delete','authorize-key','remove-key','remove-mfa'].includes(r[1])) ||
+          (r[0]==='contracts' && r[2]==='action' && ['accept','fund','approve','acceptOffer','acceptReview','cancel','vote','withdraw','endGhosted','respondChange'].includes(body.action)));
+        if (sensitive && u.mfa) {
+          need(body.otp, 'Confirm with your authenticator',428);
+          need(deps.security && deps.security.check(u,body.otp),'Use a new code. After five failures wait ten minutes.',403);
+          delete body.otp;
+        }
+        if (deps.security && M==='POST' && r[0]==='account' && ['authorize-key','remove-key','setup-mfa','confirm-mfa','remove-mfa'].includes(r[1])) {
+          needVerified(u);
+          need(checkPass(u,body.password),'Confirm your current password',403);
+          if (r[1]==='authorize-key') return ok({ok:true});
+          if (r[1]==='remove-key') {delete u.passkey; securityNotice(u,'Passkey removed');}
+          else if (r[1]==='remove-mfa') {
+            need(u.mfa && u.role!=='admin','Administrators must keep MFA enabled.',403);
+            delete u.mfa;securityNotice(u,'Authenticator removed');
+          } else {
+            need(deps.security.enabled && !u.mfa,'Authenticator setup unavailable');
+            if (r[1]==='setup-mfa') return ok(deps.security.begin(u));
+            var recovery=deps.security.enroll(u,body.id,body.code);
+            need(recovery,'Invalid or expired code. Restart setup with a new secret.');
+            endSessions(u.id,u._sessionKey);securityNotice(u,'Authenticator enabled');
+            return ok({recovery:recovery});
+          }
+          endSessions(u.id,u._sessionKey);return ok({ok:true});
+        }
         if (route('POST', 'logout')) { delete store.sessions[u._sessionKey]; return ok({ ok: true }); }
         if (route('GET', 'me')) return ok(meView(u));
         if (route('POST', 'verify', 'resend')) {
@@ -1403,6 +1556,7 @@
           if (u.pass) need(checkPass(u, body.password), 'Your password is wrong', 400);
           need(!hasOpenObligations(u), 'You have open contracts. Finish or cancel them before deleting your account.', 409);
           var oldEmail = u.email;
+          delete u.mfa; delete u.passkey; delete u.knownDevices;
           u.deleted = true; u.name = 'Deleted user'; u.email = 'deleted-' + u.id + '@invalid'; u.pass = null; u.salt = null; u.googleId = null; u.pendingEmail = null; u.prefs = {};
           endSessions(u.id);
           sendMail(oldEmail, 'Your Holdfast account was deleted', 'Your account has been deleted. Contract records you were part of are kept for the other side, with your name removed.');
@@ -1466,7 +1620,21 @@
         }
         if (route('POST', 'contracts') && !r[1]) return ok({ contract: createContract(u, body, ctx) });
         if (route('GET', 'contracts') && r[1] && !r[2]) return ok({ contract: viewContract(getContract(r[1], u), u) });
-        if (route('POST', 'contracts') && r[1] && r[2] === 'action') return ok({ contract: actSafely(u, getContract(r[1], u), body, ctx) });
+        if (route('POST', 'contracts') && r[1] && r[2] === 'action') {
+          var project = getContract(r[1], u);
+          var key = body.requestId;
+          if (key != null) {
+            need(typeof key === 'string' && /^[a-z0-9-]{12,64}$/i.test(key), 'Invalid request ID');
+            var prior = (project.receipts || []).find(function (x) { return x.key === key && x.by === u.id; });
+            if (prior) {
+              need(prior.digest === sha256(JSON.stringify(body)), 'Request already used with different details', 409);
+              return ok({ contract: viewContract(project,u), replay: true });
+            }
+          }
+          var result = actSafely(u, project, body, ctx);
+          if (key) (project.receipts || (project.receipts = [])).push({ key: key, by: u.id, digest: sha256(JSON.stringify(body)) });
+          return ok({ contract: result });
+        }
         if (route('GET', 'contracts') && r[1] && (r[2] === 'verify' || r[2] === 'export')) {
           var c = isAdmin(u) && !roleOf(store.contracts[r[1]] || { milestones: [], previousFreelancers: [] }, u) ? store.contracts[r[1]] : getContract(r[1], u);
           need(c, 'Contract not found', 404);
@@ -1525,6 +1693,7 @@
         /* admin */
         if (r[0] === 'admin') {
           adminOnly(u);
+          need(M==='GET' || !(deps.readOnlyAdmins || []).includes(u.email),'This administrator has read-only access.',403);
           var users = Object.keys(store.users).map(function (k) { return store.users[k]; });
           var contracts = Object.keys(store.contracts).map(function (k) { return store.contracts[k]; });
           if (route('GET', 'admin', 'stats')) {
@@ -1629,6 +1798,7 @@
     return {
       flags: flags, handle: handle, tick: tick, seedDemo: seedDemo, now: now, googleSignIn: googleSignIn, flushEmails: flushEmails,
       disputeRecord: disputeRecord, setAiSummary: setAiSummary, disputesNeedingAi: disputesNeedingAi,
+      securityNotice: securityNotice, passkeySession: newSession,
       userIdFor: function (token) { try { return authed(token).id; } catch (e) { return null; } }
     };
   }

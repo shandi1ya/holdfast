@@ -138,6 +138,7 @@ function toJury(s, c) {
 test('jury: picked at random from eligible arbitrators, anonymous, can step aside', () => {
   const s = setup();
   ['a1', 'a2', 'a3'].forEach((n) => { const t = s.ok(s.call(null, 'POST', '/api/register', { name: n, email: n + '@arb.org', password: 'arbiter-pass-1', role: 'arbitrator' })).token; });
+  Object.values(s.store.users).filter(u => u.role === 'arbitrator').forEach(u => { u.emailVerified = true; });
   const c = s.mk(); const mid = toJury(s, c);
   const d = s.store.contracts[c.id].milestones[0].dispute;
   assert.strictEqual(d.jurors.length, 3, 'three jurors picked');
@@ -153,13 +154,13 @@ test('jury: picked at random from eligible arbitrators, anonymous, can step asid
   assert.ok(d.jurors.includes(outsider) && !d.jurors.includes(jurorIds[0]));
   assert.strictEqual(s.act(jt, c.id, { action: 'vote', milestoneId: mid, freelancerPct: 50, note: 'x' }).status, 403, 'recused juror cannot vote');
 });
-test('jury deadline: votes so far decide, or the evidence review applies', () => {
+test('jury deadline: incomplete jury keeps funds frozen', () => {
   const s = setup(); const c = s.mk(); const mid = toJury(s, c);
   const m = s.store.contracts[c.id].milestones[0];
   assert.strictEqual(m.dispute.jurors.length, 1, 'only one eligible arbitrator in the demo');
   s.ok(s.call(s.C, 'POST', '/api/clock/advance', { days: 8 }));
-  assert.strictEqual(m.status, 'resolved');
-  assert.ok(/evidence review applied/.test(m.dispute.outcome.how));
+  assert.strictEqual(m.status, 'disputed');
+  assert.strictEqual(m.dispute.outcome, null);
 });
 test('reviews after a contract ends, shown on the public profile', () => {
   const s = setup(); const c = s.mk();

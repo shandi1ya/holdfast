@@ -7,5 +7,5 @@ if errorlevel 1 (
   exit /b
 )
 start "" http://localhost:3000
-node server\index.js
+call npm start
 pause

@@ -89,3 +89,12 @@ Actions: `accept` (`agree: true` required), `decline`, `fund`, `submit` (`milest
 ## Demo mode only
 
 `POST /clock/advance` (`days`) moves the demo clock forward.
+
+## Project changes and authentication
+
+- A contract action accepts an optional `requestId` (12–64 alphanumeric or hyphen characters). Reuse it with the same action body for a retry. The response reflects current state. Reusing it with different content returns 409.
+- New backend contracts require a reviewable image, PDF or plain text preview and a separate final file or HTTPS link. The builder uses the same requirements in practice mode.
+- `proposeChange` accepts `type: pause` and `days` from 1 to 14. For an added milestone, `source` is the zero-based message index. With `revision` set to the originating milestone ID, the index refers to a revision note.
+- `pin` accepts `milestoneId, versionId, page, x, y, text`. Use a one-based page and normalized coordinates. `resolvePin` takes both IDs plus `pinId, resolved`. The action `appeal` takes `milestoneId, reason` during the 48-hour decision window.
+- With an authenticator enabled, include `otp` in a login. Sensitive writes return 428 for a missing code. Retry once with a fresh code. Authenticator setup uses POST `/account/setup-mfa` and `/account/confirm-mfa` with the password and, on confirmation, the returned ID and a code. Recovery codes are displayed once.
+- Use POST `/auth/key/register` with password and any required OTP, then `/auth/key/save` with the challenge ID and WebAuthn response. Sign-in uses `/auth/key/login` and `/auth/key/verify` with the ID, response and any required OTP. Challenges expire in two minutes.
