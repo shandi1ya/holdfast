@@ -56,7 +56,8 @@ function submitted(E) {
   assert.strictEqual(E.act(E.c, E.k, { action: 'fund' }).status, 200);
   const m = E.view(E.c).milestones[0];
   const up = E.call('POST', '/api/files', { name: 'work.txt', data: Buffer.from('the work').toString('base64') }, E.f.tok).body.file;
-  assert.strictEqual(E.act(E.f, E.k, { action: 'submit', milestoneId: m.id, checked: [0], note: 'done', fullFileId: up.id }).status, 200);
+  const preview = E.call('POST', '/api/files', { name: 'preview.txt', type: 'text/plain', data: Buffer.from('preview').toString('base64') }, E.f.tok).body.file;
+  assert.strictEqual(E.act(E.f, E.k, { action: 'submit', milestoneId: m.id, checked: [0], note: 'done', previewFileId: preview.id, fullFileId: up.id }).status, 200);
   return m;
 }
 
@@ -145,7 +146,8 @@ test('6. faking a payment: only the right person, at the right step, can move mo
   assert.strictEqual(E.act(E.f, E.k, { action: 'approve', milestoneId: m.id }).status, 403, 'the freelancer can\'t approve');
   E.act(E.c, E.k, { action: 'fund' });
   const up = E.call('POST', '/api/files', { name: 'w.txt', data: Buffer.from('w').toString('base64') }, E.f.tok).body.file;
-  E.act(E.f, E.k, { action: 'submit', milestoneId: m.id, checked: [0], note: 'done', fullFileId: up.id, status: 'released', paid: true });
+  const preview = E.call('POST', '/api/files', { name: 'preview.txt', type: 'text/plain', data: Buffer.from('preview').toString('base64') }, E.f.tok).body.file;
+  E.act(E.f, E.k, { action: 'submit', milestoneId: m.id, checked: [0], note: 'done', previewFileId: preview.id, fullFileId: up.id, status: 'released', paid: true });
   assert.strictEqual(E.view(E.c).milestones[0].status, 'submitted', 'a "status" in the request is ignored');
   const fw = E.wallet(E.f);
   assert.strictEqual(E.act(E.f, E.k, { action: 'approve', milestoneId: m.id, fundNext: true }).status, 403, 'the freelancer can\'t approve their own work');

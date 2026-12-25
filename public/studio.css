@@ -1,0 +1,48 @@
+[hidden]{display:none!important}
+.content,.builder>*,.cols>*,.versions>*{min-width:0}
+.workspace,.steps,.wizard-foot,.inbox,.pager,.templates,.schedule summary{margin:18px 0}
+.workspace,.steps{display:flex;gap:6px;overflow:auto;border-bottom:1px solid var(--line);scrollbar-width:thin}
+.workspace button,.steps span{font:600 14px var(--sans);padding:12px;white-space:nowrap;background:none;color:var(--muted);border:0;border-bottom:3px solid transparent}
+.workspace button,summary,.templates button{cursor:pointer}
+.workspace button:hover,.workspace [aria-current],.steps [aria-current]{border-color:var(--brand);color:var(--brand-ink)}
+.templates{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(218px,100%),1fr));gap:12px}
+.templates button{padding:18px;text-align:left;background:var(--surface);color:var(--ink);border:1px solid var(--line-2);border-radius:14px;font:500 14px var(--sans);line-height:1.5}
+.templates b{display:block;font-size:17px;margin-bottom:4px}
+.templates span{color:var(--muted)}
+.templates button:hover,.templates button:focus-visible{background:var(--brand-soft);border-color:var(--brand)}
+.presets{justify-content:flex-end}
+.schedule summary{font-weight:600;margin:0}
+.schedule .sumline{margin-top:14px;gap:14px}
+.schedule .sumline b{text-align:right}
+.inbox{padding:0 16px}
+.inbox select{width:auto;flex:1}
+.review-panel{margin:18px 0;overflow-wrap:anywhere}
+.versions{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,calc(50% - 9px));overflow:auto;gap:18px;scroll-snap-type:x proximity}
+.versions article{scroll-snap-align:start;padding:8px}
+.versions:has(article:only-child){grid-auto-columns:minmax(0,min(100%,700px))}
+.proof{position:relative}
+.proof canvas{display:block;width:100%;height:auto;border-radius:10px}
+.pin{position:absolute;transform:translate(-50%,-50%);border-radius:100%;padding:4px;background:var(--brand);color:var(--on-brand);border:2px solid white;width:28px;height:28px;text-align:center;font:bold 13px var(--sans);pointer-events:none}
+.pin.done{background:var(--paid);color:white}
+.comments>div{padding:12px 0;border-bottom:1px solid var(--line)}
+.mobile-action{display:none}
+@media(max-width:720px){
+  .steps span:not([aria-current]){display:none}
+  .workspace button{padding:12px 9px}
+  .versions{grid-auto-columns:92%}
+  .content{padding-bottom:150px}
+  .side{padding-bottom:10px}
+  .side .navi{display:none}
+  .bottom-bar{display:flex;justify-content:space-around;position:fixed;z-index:25;bottom:0;left:0;right:0;border-top:1px solid var(--line);background:var(--surface);padding:6px 3px calc(6px + env(safe-area-inset-bottom))}
+  .bottom-bar .navi{display:flex;flex-direction:column;gap:4px;padding:6px;position:relative}
+  .bottom-bar .lbl{display:block;font-size:10px}
+  .bottom-bar .count{position:absolute;top:0;right:0}
+  .mobile-action{display:flex;position:fixed;bottom:calc(70px + env(safe-area-inset-bottom));left:16px;right:16px;z-index:24;box-shadow:0 4px 12px #1112}
+  .overlay{align-items:end;padding:0}
+  .modal{border-radius:20px 20px 0 0;max-height:90dvh;width:100%}
+  .sec{flex-wrap:wrap;gap:12px}
+}
+@media(min-width:721px){.bottom-bar{display:none}}
+dialog.otp{margin:auto;width:min(94vw,400px);color:var(--ink);background:var(--surface)}
+dialog.otp::backdrop{background:#10153280}
+.otp input,.mbody label>input:not([type=checkbox],[type=radio]),.mbody label>textarea,#authform [name=otp],[data-passkey]{margin:8px 0 14px}

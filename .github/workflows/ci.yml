@@ -22,6 +22,8 @@ jobs:
         with:
           node-version: 24
 
+      - run: npm ci --ignore-scripts && node scripts/vendor.js
+
       - name: Run test suites
         run: npm test
 

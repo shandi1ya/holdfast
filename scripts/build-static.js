@@ -17,6 +17,7 @@
  */
 const fs = require('fs');
 const path = require('path');
+require('./vendor');
 const site = require('../server/site.js');
 
 const ROOT = path.join(__dirname, '..');

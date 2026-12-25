@@ -34,7 +34,7 @@ Freelance deals break in two ways. Freelancers take an advance and disappear. Cl
 Holdfast closes both gaps with rules that run on their own:
 
 - **No advances.** Each milestone's money is locked in escrow before work starts, so the freelancer can see it is there.
-- **A deposit from the freelancer** (10% by default) goes to the client if the freelancer abandons funded work.
+- **A deposit from the freelancer** (5% in the builder, held at first funding unless waived) goes to the client if the freelancer abandons funded work.
 - **Silence means approval.** If the client doesn't review a submission within the review window, the payment releases automatically.
 - **Locked deliverables.** The client sees previews; full files and links unlock only when the milestone is paid.
 - **A dispute ladder:** negotiation, then an automated evidence review, then an anonymous jury of arbitrators.
@@ -60,13 +60,20 @@ Holdfast closes both gaps with rules that run on their own:
 | **Operations** | SQLite with verified daily backups, upload quotas and required ClamAV scanning on public backends, rate limits, security headers, logs and alerts, admin console |
 | **Site basics** | A title and description for every page, link-preview image, icons, `robots.txt` and sitemap, a page-not-found page, privacy policy and terms, a cookie notice, and anonymous visit counts that need the visitor's OK |
 
+## Try the project workflow
+
+On the static demo, choose **Try a scenario**. Explore the six sample projects in memory without modifying your saved demo. Compare draft versions and pin feedback under **Files**. In **Messages**, turn an extra request into a priced milestone. Both parties must agree, then the client funds the work.
+
+The builder has nine templates and saves drafts in that browser. Use fictional data in the public demo. See [backend security and release gates](docs/DEPLOY.md#account-security-and-practice-ledger) before inviting testers.
+
 ## Run it locally
 
-You need [Node.js 22.16 or newer](https://nodejs.org). There is nothing to install: Holdfast uses no npm packages.
+You need [Node.js 22.16 or newer](https://nodejs.org). Use Node 24 for the same runtime as CI.
 
 ```bash
 git clone https://github.com/shandi1ya/holdfast.git
 cd holdfast
+npm ci --ignore-scripts
 npm start
 ```
 
@@ -77,7 +84,7 @@ On Windows or macOS without a terminal, double-click `start-windows.bat` or `sta
 ## Tests and security check
 
 ```bash
-npm test            # 8 suites including Google, recovery and API checks
+npm test            # 9 suites including Google, recovery and API checks
 npm run security    # the security checklist plus every test
 npm run security -- --live https://your-address   # check a deployed site from outside
 ```
@@ -93,14 +100,14 @@ holdfast/
 │                page-not-found pages; icons, robots.txt and sitemap
 ├── server/      backend: index.js (HTTP server and API), database, Google sign-in,
 │                email, files, PDFs, logs, AI summary
-├── tests/       eight test suites, including attack tests
+├── tests/       nine test suites, including attack tests
 ├── scripts/     security check, the static-demo build, and double-click launchers
 ├── deploy/      Render Blueprint and Dockerfile
 ├── docs/        setup, deployment, API reference, design notes, screenshots
 └── .github/     CI, issue templates, security policy, contributing guide
 ```
 
-Everything runs on the Node.js standard library, with no npm packages. Keep Node, the operating system, container image and any external tools patched.
+The lockfile pins dependencies for WebAuthn, authenticator codes, PDF previews and the optional PostgreSQL practice mirror. Keep Node, the operating system, container image and any external tools patched.
 
 ## Deploy
 
