@@ -6,5 +6,7 @@ node_modules
 .github
 deploy
 tests
-scripts
 docs
+.env.*
+**/*.pem
+**/*.key

@@ -14,19 +14,21 @@ If you only want a live link for your portfolio, you don't need a server at all.
 3. Your site is live at `https://holdfast-xxxx.vercel.app`. Every push to `main` redeploys it.
 4. Optional, to see how many people visit: open the project's **Analytics** tab in Vercel and click **Enable**, then redeploy. Visits are counted only for people who choose "Allow" on the cookie notice.
 5. Optional, to show a contact email in the footer, privacy policy and terms: under **Settings → Environment Variables**, add `CONTACT_EMAIL` with your address, then redeploy. Until then the contact link points to the GitHub page.
-6. Optional, to switch on **Continue with Google** on the demo (about 10 minutes):
-   1. Go to **https://console.cloud.google.com**, sign in, and create a project called `Holdfast` (project picker at the top → **New project**).
-   2. Open **Google Auth Platform → Branding** (older screens call it **APIs & Services → OAuth consent screen**). Choose **External**, enter the app name `Holdfast` and your email, and save. Then, under **Audience**, click **Publish app** so anyone with a Google account can sign in. While it stays in "Testing", only the test users you list can.
-   3. Open **Google Auth Platform → Clients** (or **APIs & Services → Credentials**) → **Create client** → **Web application**. Under **Authorized JavaScript origins** add your site's address exactly, for example `https://holdfast-xxxx.vercel.app`, with no `/` at the end. Leave the redirect URIs empty. Click **Create** and copy the **Client ID**. It ends in `.apps.googleusercontent.com`.
-   4. In Vercel, open **Settings → Environment Variables**, add `GOOGLE_CLIENT_ID` with that ID, then redeploy.
 
-   The client ID is public, so it is safe in Vercel's settings. The demo never needs the client *secret*; don't put it anywhere. In the demo, Google confirms who the person is, the page checks Google's signature, and the account is saved in that visitor's browser like every other demo account.
+### Google for the static demo
+
+1. Open [Google Auth Platform](https://console.cloud.google.com/auth/clients) and choose a dedicated Holdfast project. Configure Branding and Audience with a support email you control. Use Testing with named testers while validating sign-in.
+2. Create a **Web application** OAuth client. Add the exact **Authorized JavaScript origin** `https://holdfast-escrow.vercel.app` for the existing demo. Use your own origin for other deployments. Omit paths, fragments and trailing slashes. The static flow needs no callback URL.
+3. Set `GOOGLE_CLIENT_ID` in Vercel for Production and redeploy. Use only the public value ending in `.apps.googleusercontent.com`. Never set a client secret on the static project. Set `REQUIRE_GOOGLE=true` once provisioned to reject builds with a missing or malformed ID.
+4. Confirm the real button appears at `/#login`. Test a new profile, choose a role, sign out and sign in again on the same origin. Preview domains require their own approved origins. Keep each test account within the configured audience until ready for release.
+
+A build without a client ID offers email and demo accounts. A load failure offers a retry. For an origin error, compare the browser origin with the Google client settings. Google identity on this demo only selects a local profile. Cross-device accounts require the backend.
 
 If you add your own domain later, Vercel uses it automatically for the sitemap and link previews. To force a particular address, add `SITE_URL` (for example `https://holdfast.yourname.com`) the same way.
 
-What visitors get: the full app with demo accounts, the demo clock and every escrow rule. What they don't get: real sign-ups shared between people, emails, Google sign-in, file storage or PDFs from the server, because those need the backend. Each visitor's data stays in their own browser, and the **Reset demo** button clears it.
+What visitors get: the full app with demo accounts, the demo clock and every escrow rule. What they don't get: real sign-ups shared between people, emails, server-side Google sessions, file storage or PDFs from the server, because those need the backend. Each visitor's data stays in their own browser, and the **Reset demo** button clears it.
 
-Vercel can't run the full backend as it is: Vercel runs code as short-lived functions without a disk that keeps files, and Holdfast's database is a file. When you want real users, use one of the hosts below; the code is ready for them.
+Vercel can't run the full backend as it is: Vercel runs code as short-lived functions without a disk that keeps files, and Holdfast's database is a file. When you want real users, use one of the hosts below; complete the release gates before admitting users.
 
 ---
 
@@ -34,7 +36,7 @@ Vercel can't run the full backend as it is: Vercel runs code as short-lived func
 
 The backend is one Node.js program with no packages to install. It needs three things from a host:
 
-1. **Node.js 22 or newer** (or Docker)
+1. **Node.js 22.16 or newer** (or Docker)
 2. **A disk that survives restarts** for the `data` folder (database, uploaded files, backups, logs)
 3. **HTTPS** (most hosts add it for you)
 
@@ -44,19 +46,19 @@ Payments are still practice money. Keep `PRACTICE_MONEY=true` until a licensed e
 
 ## Step 1: get the settings ready
 
-Copy `.env.example` to `.env` (or type the same values into your host's "Environment variables" screen). For a real launch, set at least:
+Use `deploy/production.env.example` as the starting point for a private `.env` or your host settings. The root example is for local use only. Use Node 24 LTS with built-in SQLite. Set `NODE_ENV=production`. For a real launch, set at least:
 
 | Setting | Value |
 |---|---|
-| `PUBLIC_URL` | Your address, e.g. `https://holdfast.yourname.com` (must start with `https://`). On Render and Railway it defaults to the address they give you. |
-| `DEMO_MODE` | `false` (this is automatic once PUBLIC_URL is a real address; it turns off demo accounts, the demo clock and the on-screen mailbox) |
+| `PUBLIC_URL` | Your address, e.g. `https://holdfast.yourname.com` (must start with `https://`). On Render and Railway it defaults to the assigned address. Backend Google sign-in must start on this exact origin so the callback can read its binding cookie. |
+| `DEMO_MODE` | `false` (public services refuse demo mode or a database containing seeded accounts or a shifted clock) |
 | `ADMIN_EMAILS` | Your email. Sign up with it and you get the Admin console. |
 | `CONTACT_EMAIL` | The address visitors can write to. Shown in the footer, privacy policy and terms. |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM` | From your email provider (below) |
-| `DATA_DIR` | The path of the persistent disk, e.g. `/data` |
-| `TRUST_PROXY` | `true` behind one proxy of your own, such as Caddy or Nginx (set automatically on Render and Railway). If two of your own proxies sit in front, use `2`. Holdfast then reads the visitor's address from the part of the request your proxy wrote, never from what the visitor sent |
+| `DATA_DIR` | Dedicated, absolute persistent directory. Use `/var/data` for Render, `/data` for Docker or Railway, `/var/lib/holdfast` for the VPS |
+| `TRUST_PROXY` | `true` behind one proxy of your own, such as Caddy or Nginx (set automatically on Render and Railway). If two of your own proxies sit in front, use `2`. Restrict direct access and ensure your edge overwrites forwarded headers. Use the same trusted hop count on every route |
 
-Optional: `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` ([SETUP.md](SETUP.md#turn-on-google-sign-in-optional-about-10-minutes); set the redirect URI to `PUBLIC_URL` + `/auth/google/callback`), `ANTHROPIC_API_KEY` for AI dispute summaries, `ALERT_WEBHOOK_URL` for error alerts.
+Optional: `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` ([SETUP.md](SETUP.md#turn-on-google-sign-in-optional-about-10-minutes); set the redirect URI to `PUBLIC_URL` + `/auth/google/callback`), `AI_SUMMARIES=true` and `ANTHROPIC_API_KEY` for optional summaries of counts and delivery indicators, `ALERT_WEBHOOK_URL` for error alerts.
 
 ### Email provider
 
@@ -95,7 +97,7 @@ The repository includes a `deploy/render.yaml` Blueprint, so Render reads the se
 5. Optional: under **Environment**, add `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`, and in Google Cloud add `https://your-address/auth/google/callback` as a redirect URI.
 6. Optional: under **Settings → Custom Domains**, add your own domain, then set `PUBLIC_URL` to it.
 
-What the Blueprint sets: Node 22, the Singapore region, a 1 GB disk at `/var/data` for the database and uploads, the health check at `/api/healthz`, and automatic redeploys after each push once the GitHub tests pass. With a disk attached, each redeploy takes the site offline for a few seconds; that is normal.
+What the Blueprint sets: Node 24, the Singapore region, a 1 GB disk at `/var/data` for the database and uploads, the health check at `/api/healthz`, and automatic redeploys after each push once the GitHub tests pass. With a disk attached, each redeploy takes the site offline for a few seconds; that is normal.
 
 ### Option B: Railway
 
@@ -107,9 +109,9 @@ What the Blueprint sets: Node 22, the Singapore region, a 1 GB disk at `/var/dat
 ### Option C: your own server (any Linux VPS)
 
 ```bash
-# 1. Install Node.js 22 and Caddy (Ubuntu example)
-curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash - && sudo apt install -y nodejs caddy
-# optional virus scanning of uploads:
+# 1. Install Node.js 24 and Caddy (Ubuntu example)
+curl -fsSL https://deb.nodesource.com/setup_24.x | sudo -E bash - && sudo apt install -y nodejs caddy
+# Required to accept uploads. Maintain an updated signature database.
 sudo apt install -y clamav clamav-daemon && sudo systemctl enable --now clamav-daemon
 
 # 2. Get the code, create /opt/holdfast/.env, then:
@@ -127,7 +129,7 @@ After=network.target
 [Service]
 User=holdfast
 WorkingDirectory=/opt/holdfast
-Environment=DATA_DIR=/var/lib/holdfast TRUST_PROXY=true
+Environment=NODE_ENV=production HOST=127.0.0.1 DATA_DIR=/var/lib/holdfast TRUST_PROXY=true
 ExecStart=/usr/bin/node server/index.js
 Restart=always
 
@@ -151,10 +153,11 @@ sudo systemctl enable --now holdfast && sudo systemctl reload caddy
 
 ```bash
 docker build -f deploy/Dockerfile -t holdfast .
-docker run -d --name holdfast -p 3000:3000 --env-file .env -v holdfast-data:/data --restart unless-stopped holdfast
+docker run -d --name holdfast -p 127.0.0.1:3000:3000 --env-file .env \
+  -v holdfast-data:/data -v /var/lib/clamav:/var/lib/clamav:ro --restart unless-stopped holdfast
 ```
 
-Put a proxy with HTTPS in front (Caddy as above, or your host's).
+Use a same-host HTTPS proxy such as Caddy. Never publish port 3000 on all host interfaces. Mount updated ClamAV definitions from the host and confirm a scan succeeds. Use one application process per database. Configure the hosting environment to restart failed processes.
 
 ---
 
@@ -168,11 +171,18 @@ Put a proxy with HTTPS in front (Caddy as above, or your host's).
 
 ## Looking after it
 
-- **Backups:** one copy of the database a day in `data/backups` (the last 14 are kept). Copy that folder somewhere else from time to time (most hosts offer disk snapshots). Uploaded files are in `data/files`.
-- **Restore:** stop the server, replace `data/holdfast.db` with a backup file (rename it to `holdfast.db`), start again.
-- **Logs:** `data/logs/holdfast.log` (rotated at 5 MB). Set `ALERT_WEBHOOK_URL` to hear about errors in Slack, Discord or Teams.
-- **Updates:** on Render and Railway, push to GitHub and the site redeploys by itself. On your own server, run `git pull` in `/opt/holdfast` and `sudo systemctl restart holdfast`. The `data` folder is kept; the database upgrades itself.
-- **Scaling:** one server handles thousands of users. The database is a single file, so run one copy of the app, not several behind a load balancer.
+- **Storage.** Set `USER_STORAGE_MB` (100 by default), `MAX_UPLOAD_MB` (10) and `MIN_FREE_MB` (64) to suit the volume. Leave room for database growth and backup copies. Public uploads require a working scanner. Render's native runtime may have none. Use a scanner-equipped host for uploads, or `VIRUS_SCAN=disabled-uploads` to run without them. Test an upload before inviting users.
+- **Health.** Monitor `/api/healthz` from a separate system. Storage failure or insufficient space returns 503. Failed commits stop writes and terminate the process. Investigate disk errors before restarting from committed state. Alert on repeated restarts, low disk, 5xx rates and missing backups. Configure `ALERT_WEBHOOK_URL` in private host settings. Check `uploads` separately with a real test file.
+- **Backups.** A worker snapshots SQLite after startup and daily. The database is published after an integrity check and comparison of immutable attachments. Keep the newest `BACKUP_KEEP` snapshot pairs (14 by default). Files are shared across snapshots. Pre-upgrade database copies without manifests are left alone. Monitor their space and apply an explicit retention policy.
+- **Encrypted off-site copies.** Provision an independent restic repository and recovery password outside this app. Install restic on the server. Set `OFFSITE_BACKUPS=true`, `RESTIC_REPOSITORY`, `RESTIC_PASSWORD_FILE` and the storage provider credentials privately. Mount the password file read-only outside DATA_DIR. The worker runs restic after local verification. Independently check remote freshness, schedule retention with the storage administrator and keep recovery credentials separately. The default is local only.
+- **Recovery.** Recover the matching `.db`, `.db.json` manifest and `files/` from the same snapshot into an isolated directory. Run `node scripts/restore.js /recovered/holdfast-TIMESTAMP.db /new/private-directory` with the server account. Verification rejects missing or changed files and existing destinations. Check accounts, contract history and downloads in isolation. Stop the old service, retain its entire directory including WAL files, switch to the restored directory or fresh volume and start one process. Recheck readiness before opening traffic. Never mix database sidecars from different snapshots.
+
+## Release gates
+
+1. **Private backend.** Require green CI, a clean persistent volume, correct origin, HTTPS, restricted proxy access and verified SMTP. Protect main with required CI and review in GitHub settings.
+2. **Practice beta.** Verify Google sign-in on each approved origin, test scan success and failure, exercise quotas, receive an alert, restore from remote storage and review retention. Keep AI disabled unless approved.
+3. **Public service.** Obtain an independent security assessment. Exercise representative traffic and recovery on staging. Agree on recovery time and acceptable data loss, then record measured results and rollback steps. The app keeps its state in memory and uses synchronous password hashing. Measure login latency and event-loop delay before making capacity commitments.
+4. **Real payments.** Keep the practice product isolated. Require a licensed partner, KYC process, legal and privacy review, external security sign-off, a durable ledger, provider event verification, idempotency, reconciliation and tested refunds before launch. Changing `PRACTICE_MONEY` cannot enable real payment processing.
 
 ## Launch checklist
 

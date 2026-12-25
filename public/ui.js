@@ -1,7 +1,6 @@
 /*
  * Holdfast — the website (frontend), v3 design.
- * Talks to the backend at /api/... . If no backend is running (for example
- * when the page is opened as a hosted demo), it runs the same rules engine
+ * Talks to the backend at /api/... . Only an explicit static build runs the rules engine
  * (core.js) inside the browser and saves to this browser only.
  * Design reasoning: see docs/DESIGN.md
  */
@@ -25,12 +24,13 @@
       // the static demo (Vercel) has no server: skip the check, which would only fail
       var m = document.querySelector('meta[name="hf-mode"]');
       if (m && m.getAttribute('content') === 'static') { this.startLocal(); this.token = Store.get('hf-token-local'); return Promise.resolve(); }
-      return fetch('/api/health', { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (j) {
-        if (j && j.app === 'holdfast') { self.mode = 'server'; self.google = !!j.google; self.flags = j; }
-      }).catch(function () {}).then(function () {
-        if (!self.mode) self.startLocal();
-        // In server mode the session lives in an HttpOnly cookie; "cookie" here only remembers that we're signed in.
-        self.token = Store.get('hf-token-' + self.mode);
+      return fetch('/api/health', { cache: 'no-store', signal: AbortSignal.timeout(10000) }).then(function (r) {
+        if (!r.ok) throw new Error('Unavailable');
+        return r.json();
+      }).then(function (j) {
+        if (!j || j.app !== 'holdfast' || !j.ok) throw new Error('Unavailable');
+        self.mode = 'server'; self.google = !!j.google; self.flags = j;
+        self.token = Store.get('hf-token-server');
       });
     },
     startLocal: function () {
@@ -236,6 +236,7 @@
   function uploadInput(input) {
     var f = input && input.files && input.files[0];
     if (!f) return Promise.resolve(null);
+    if (Api.flags.uploads === false) return Promise.reject(new Error('File uploads are temporarily unavailable.'));
     var max = (Api.flags.maxFileMb || 1) * 1048576;
     if (f.size > max) return Promise.reject(new Error('"' + f.name + '" is ' + (Math.round(f.size / 104857.6) / 10) + ' MB. Files can be up to ' + Api.flags.maxFileMb + ' MB.'));
     return fileToBase64(f).then(function (data) {
@@ -744,7 +745,7 @@
      signed message (an "ID token"), and this code checks that signature before creating the demo account. */
   var GOOGLE_CLIENT = (function () {
     var m = $('meta[name="hf-google-client"]'), v = m ? String(m.getAttribute('content') || '') : '';
-    return /^[0-9]{6,}-[a-z0-9]{10,}\.apps\.googleusercontent\.com$/.test(v) ? v : '';
+    return /^[0-9]{6,}-[A-Za-z0-9_-]{10,}\.apps\.googleusercontent\.com$/.test(v) ? v : '';
   })();
   var GOOGLE_KEYS_URL = 'https://www.googleapis.com/oauth2/v3/certs';
   var Gsi = { loading: null, nonce: null, keys: null, keysAt: 0 };
@@ -754,8 +755,7 @@
       return '<div class="gsi" id="gsi-btn"><button class="btn gbtn block" type="button" disabled>' + GLOGO + 'Loading Google sign-in…</button></div>' +
         '<p class="tiny muted" id="gnote" style="margin:8px 0 0">In this demo your account is saved only in this browser.</p>';
     }
-    var why = Api.mode === 'server' ? 'Google sign-in isn\'t switched on for this site yet. Use your email instead.' : 'Google sign-in isn\'t switched on for this demo yet. Use a demo account or your email instead.';
-    return '<button class="btn gbtn block" type="button" disabled aria-describedby="gnote">' + GLOGO + 'Continue with Google</button><p class="tiny muted" id="gnote" style="margin:8px 0 0">' + why + '</p>';
+    return '';
   }
   function loadGoogleScript() {
     if (window.google && window.google.accounts && window.google.accounts.id) return Promise.resolve();
@@ -763,8 +763,13 @@
     Gsi.loading = new Promise(function (resolve, reject) {
       var sc = document.createElement('script');
       sc.src = 'https://accounts.google.com/gsi/client'; sc.async = true;
-      sc.onload = function () { resolve(); };
-      sc.onerror = function () { Gsi.loading = null; reject(new Error('Google sign-in couldn\'t load. Check your connection, or switch off any ad blocker for this page.')); };
+      var timeout = setTimeout(function () { sc.remove(); sc.onerror(); }, 12000);
+      sc.onload = function () {
+        clearTimeout(timeout);
+        if (window.google && window.google.accounts && window.google.accounts.id) resolve();
+        else sc.onerror();
+      };
+      sc.onerror = function () { clearTimeout(timeout); Gsi.loading = null; reject(new Error('Google sign-in couldn\'t load. Check your connection, or switch off any ad blocker for this page.')); };
       document.head.appendChild(sc);
     });
     return Gsi.loading;
@@ -773,22 +778,29 @@
   function mountGoogle() {
     var box = $('#gsi-btn');
     if (!box) return;
+    var target = box;
     loadGoogleScript().then(function () {
       box = $('#gsi-btn');
-      if (!box) return;   // the visitor has moved to another page
-      var rnd = new Uint8Array(16); crypto.getRandomValues(rnd);
-      Gsi.nonce = Array.prototype.map.call(rnd, function (x) { return ('0' + x.toString(16)).slice(-2); }).join('');
-      window.google.accounts.id.initialize({ client_id: GOOGLE_CLIENT, callback: onGoogleCredential, nonce: Gsi.nonce, auto_select: false, ux_mode: 'popup' });
+      if (box !== target) return;   // the visitor has moved to another page
+      if (!Gsi.nonce) {
+        var rnd = new Uint8Array(16); crypto.getRandomValues(rnd);
+        var nonce = Array.prototype.map.call(rnd, function (x) { return ('0' + x.toString(16)).slice(-2); }).join('');
+        window.google.accounts.id.initialize({ client_id: GOOGLE_CLIENT, callback: onGoogleCredential, nonce: nonce, auto_select: false, ux_mode: 'popup' });
+        Gsi.nonce = nonce;
+      }
       var w = Math.max(200, Math.min(400, Math.floor(box.getBoundingClientRect().width) || 320));
       box.innerHTML = '';
       window.google.accounts.id.renderButton(box, { type: 'standard', theme: document.documentElement.getAttribute('data-theme') === 'dark' ? 'filled_black' : 'outline', size: 'large', text: 'continue_with', shape: 'rectangular', logo_alignment: 'center', width: w });
     }).catch(function (e) {
       var b = $('#gsi-btn'), n = $('#gnote');
-      if (b) b.innerHTML = '<button class="btn gbtn block" type="button" disabled>' + GLOGO + 'Continue with Google</button>';
+      if (b !== target) return;
+      b.innerHTML = '<button class="btn gbtn block" type="button">Retry Google sign-in</button>';
+      b.firstChild.onclick = mountGoogle;
       if (n) { n.textContent = e.message; n.setAttribute('role', 'alert'); }
     });
   }
   function onGoogleCredential(resp) {
+    if (Api.mode !== 'local' || !$('#gsi-btn')) return;
     verifyGoogleToken(resp && resp.credential).then(function (profile) {
       var r = Api.local.googleSignIn(profile, {});
       Api.saveLocal();
@@ -800,8 +812,8 @@
     for (var i = 0; i < b.length; i++) out[i] = b.charCodeAt(i);
     return out;
   }
-  function googleKeys() {
-    if (Gsi.keys && Date.now() - Gsi.keysAt < 3600 * 1000) return Promise.resolve(Gsi.keys);
+  function googleKeys(refresh) {
+    if (!refresh && Gsi.keys && Date.now() - Gsi.keysAt < 3600 * 1000) return Promise.resolve(Gsi.keys);
     return fetch(GOOGLE_KEYS_URL, { credentials: 'omit' }).then(function (r) {
       if (!r.ok) throw new Error('bad status');
       return r.json();
@@ -821,6 +833,8 @@
     } catch (e) { return bad('unreadable reply'); }
     if (!header || header.alg !== 'RS256') return bad('unexpected signature type');
     return googleKeys().then(function (keys) {
+      return keys.some(function (key) { return key.kid === header.kid; }) ? keys : googleKeys(true);
+    }).then(function (keys) {
       var jwk = keys.filter(function (k) { return k.kid === header.kid && k.kty === 'RSA'; })[0];
       if (!jwk) throw new Error('Google sign-in didn\'t work (unknown signing key). Please try again.');
       return crypto.subtle.importKey('jwk', { kty: 'RSA', n: jwk.n, e: jwk.e, alg: 'RS256', ext: true }, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['verify']);
@@ -872,6 +886,7 @@
 
   function renderAuth(which) {
     if (demoTimer) clearInterval(demoTimer);
+    var signIn = googleButton();
     var mode = which === 'signup' ? 'register' : 'login';
     if (mode === 'login') setMeta('Log in', 'Log in to Holdfast to see your contracts, fund milestones and release payments.');
     else setMeta('Create your account', 'Create a free Holdfast account to hire freelancers or get paid for milestones, with the money held in escrow.');
@@ -882,7 +897,7 @@
       (Api.flags.demo ? '<div class="tryit"><h2 class="h3">Fastest way to try it</h2><ol class="small"><li>Log in as <b>Riya</b> (client) and create a contract for Arjun.</li><li>Switch to <b>Arjun</b> from the account menu and accept it.</li><li>Fund, submit, approve, or dispute, and move the clock forward to see what happens when someone goes quiet.</li></ol></div>'
         : '<div class="tryit"><h2 class="h3">What you get</h2><ol class="small"><li>Each milestone is paid into escrow before work starts.</li><li>Money is released when the work is approved, or automatically if the client goes silent.</li><li>Disputes are settled step by step, with every point shown.</li></ol></div>') + '</div>' +
       '<div class="auth"><nav class="seg-tabs" aria-label="Log in or create an account"><a class="' + (mode === 'login' ? 'on' : '') + '" href="#login"' + (mode === 'login' ? ' aria-current="page"' : '') + '>Log in</a><a class="' + (mode === 'register' ? 'on' : '') + '" href="#signup"' + (mode === 'register' ? ' aria-current="page"' : '') + '>Create account</a></nav>' +
-      googleButton() + '<div class="divider">or with email</div>' +
+      (signIn ? signIn + '<div class="divider">or with email</div>' : '') +
       '<form id="authform" novalidate>' + (mode === 'register'
         ? '<div class="field"><label for="a-name">Your name</label><input id="a-name" name="name" autocomplete="name"></div>' +
         '<div class="field"><label for="a-role">I want to</label><select id="a-role" name="role"><option value="client">Hire freelancers</option><option value="freelancer">Work as a freelancer</option><option value="arbitrator">Judge disputes as an arbitrator</option></select></div>' : '') +
@@ -1578,7 +1593,7 @@
           '<div class="field"><label for="s-prev">Preview <span class="help">(the client sees this now: screenshots, a watermarked draft)</span></label><input id="s-prev" type="file" name="preview"></div>' +
           '<div class="field"><label for="s-full">Full files <span class="help">(locked until you\'re paid)</span></label><input id="s-full" type="file" name="full"></div>' +
           '<div class="field"><label for="s-link">Link <span class="help">(optional, also locked until you\'re paid)</span></label><input id="s-link" name="link" placeholder="https://"></div>' +
-          '<p class="tiny muted">Files up to ' + Api.flags.maxFileMb + ' MB' + (Api.mode === 'local' ? ' in this browser demo' : ': images, PDFs, ZIP, Office files, text or MP4') + '.</p>',
+          '<p class="tiny muted">' + (Api.flags.uploads === false ? 'Uploads temporarily disabled' : 'Files up to ' + Api.flags.maxFileMb + ' MB' + (Api.mode === 'local' ? ' in this browser demo' : ': images, PDFs, ZIP, Office files, text or MP4')) + '.</p>',
         onConfirm: function (f) {
           var checked = $$('input[name=ck]:checked', f).map(function (x) { return Number(x.value); }), ids = {};
           return uploadInput(f.preview).then(function (id) { ids.p = id; return uploadInput(f.full); }).then(function (id) {
@@ -2046,7 +2061,7 @@
   };
 
   /* ---------------- start ---------------- */
-  window.addEventListener('hashchange', route);
+
   document.addEventListener('click', function (e) {
     var t = e.target && e.target.closest ? e.target.closest('[data-skip]') : null;
     if (!t) return;
@@ -2054,7 +2069,13 @@
     var main = $('main');
     if (main) { main.setAttribute('tabindex', '-1'); main.focus(); }
   });
-  Api.init().then(function () { renderBanner(); route(); });
-  // keep clocks fresh while the page is open
-  setInterval(softRefresh, 60000);
+  Api.init().then(function () {
+    window.addEventListener('hashchange', route);
+    renderBanner(); route();
+    setInterval(softRefresh, 60000);
+  }, function () {
+    $('#app').innerHTML = '<main class="authpage"><div class="auth" role="alert"><h1>Holdfast is temporarily unavailable</h1>' +
+      '<p>We could not connect to your account. Please try again shortly.</p><button class="btn primary" id="retry-server">Try again</button></div></main>';
+    $('#retry-server').onclick = function () { location.reload(); };
+  });
 })();

@@ -264,7 +264,7 @@ check('rate limit on sign-in attempts', async () => {
 });
 
 check('HTTPS everywhere: http visitors behind a proxy are redirected', async () => {
-  const S = await startServer({ PUBLIC_URL: 'https://holdfast.example', TRUST_PROXY: 'true', DEMO_MODE: 'false' });
+  const S = await startServer({ PUBLIC_URL: 'https://holdfast.example', TRUST_PROXY: 'true', SMTP_HOST: 'mail.example', VIRUS_SCAN: 'disabled-uploads' });
   try {
     const r = await fetch(S.base + '/some/page?x=1', { redirect: 'manual', headers: { 'X-Forwarded-Proto': 'http' } });
     assert.strictEqual(r.status, 301);
@@ -272,6 +272,20 @@ check('HTTPS everywhere: http visitors behind a proxy are redirected', async () 
     const h = await fetch(S.base + '/', { headers: { 'X-Forwarded-Proto': 'https' } });
     assert(/max-age=31536000/.test(h.headers.get('strict-transport-security')));
     assert(!(await (await fetch(S.base + '/api/health')).json()).demo, 'a real address turns demo mode off by default');
+  } finally { await S.stop(); }
+});
+
+check('failed writes return 503 without issuing a session or reporting readiness', async () => {
+  const S = await startServer({ DEMO_MODE: 'false' });
+  try {
+    const { DatabaseSync } = require('node:sqlite');
+    const handle = new DatabaseSync(path.join(S.dir, 'holdfast.db'));
+    handle.exec("CREATE TRIGGER simulate_failure BEFORE INSERT ON docs WHEN NEW.col='users' BEGIN SELECT RAISE(ABORT, 'test only'); END");
+    handle.close();
+    const { r } = await post(S.base, '/api/register', { email: 'test@hf.test', password: 'synthetic-only-123', role: 'client', name: 'Test' });
+    assert.strictEqual(r.status, 503);
+    assert.strictEqual(r.headers.get('set-cookie'), null);
+    assert.strictEqual((await fetch(S.base + '/api/healthz')).status, 503);
   } finally { await S.stop(); }
 });
 

@@ -32,7 +32,7 @@ function authUrl({ clientId, redirectUri, state, nonce }) {
 
 async function exchangeCode({ code, clientId, clientSecret, redirectUri, fetchFn = fetch }) {
   const res = await fetchFn(TOKEN_URL, {
-    method: 'POST',
+    method: 'POST', signal: AbortSignal.timeout(10000),
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({ code, client_id: clientId, client_secret: clientSecret, redirect_uri: redirectUri, grant_type: 'authorization_code' }).toString()
   });
@@ -43,13 +43,21 @@ async function exchangeCode({ code, clientId, clientSecret, redirectUri, fetchFn
 
 // Google rotates its signing keys, so cache them for an hour.
 let jwksCache = { at: 0, keys: null };
-async function googleKeys(fetchFn = fetch) {
-  if (jwksCache.keys && Date.now() - jwksCache.at < 3600 * 1000) return jwksCache.keys;
-  const res = await fetchFn(CERTS_URL);
+async function googleKeys(fetchFn = fetch, refresh = false) {
+  if (!refresh && jwksCache.keys && Date.now() - jwksCache.at < 3600 * 1000) return jwksCache.keys;
+  const res = await fetchFn(CERTS_URL, { signal: AbortSignal.timeout(10000) });
   if (!res.ok) throw new Error('Could not load Google signing keys');
   const j = await res.json();
   jwksCache = { at: Date.now(), keys: j.keys };
   return j.keys;
+}
+
+async function verifyCurrentToken(token, options) {
+  try { return verifyIdToken(token, { ...options, keys: await googleKeys() }); }
+  catch (err) {
+    if (err.message !== 'Unknown signing key') throw err;
+    return verifyIdToken(token, { ...options, keys: await googleKeys(fetch, true) });
+  }
 }
 
 /* Verify a Google ID token. `keys` is a list of public keys in JWK format. Throws if anything is wrong. */
@@ -78,4 +86,4 @@ function verifyIdToken(idToken, { keys, clientId, nonce, now = Date.now() }) {
   return { sub: payload.sub, email: payload.email, name: payload.name, picture: payload.picture };
 }
 
-module.exports = { authUrl, exchangeCode, googleKeys, verifyIdToken, _resetCache: () => { jwksCache = { at: 0, keys: null }; } };
+module.exports = { verifyCurrentToken, authUrl, exchangeCode, googleKeys, verifyIdToken, _resetCache: () => { jwksCache = { at: 0, keys: null }; } };

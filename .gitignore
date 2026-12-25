@@ -3,3 +3,7 @@ data/
 dist/
 *.zip
 node_modules/
+.env.*
+!.env.example
+*.pem
+*.key

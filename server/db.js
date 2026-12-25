@@ -1,8 +1,7 @@
 /*
  * Storage. Keeps the whole app state in memory (fast) and writes only what changed to a
  * SQLite database file (data/holdfast.db) in one transaction after every change.
- * SQLite ships inside Node.js 22+, so there is nothing to install. If it is missing,
- * it falls back to a single JSON file written atomically.
+ * SQLite ships inside Node.js 22+, so there is nothing to install. Legacy JSON is imported once. The service requires SQLite.
  */
 const fs = require('fs');
 const path = require('path');
@@ -20,25 +19,11 @@ const META = ['version', 'clock', 'seq', 'emailQueue'];
 
 function open(dataDir, emptyStore, log) {
   fs.mkdirSync(dataDir, { recursive: true });
-  let sqlite = null;
-  try { sqlite = require('node:sqlite'); } catch (e) { sqlite = null; }
+  const sqlite = require('node:sqlite');
   const dbFile = path.join(dataDir, 'holdfast.db');
   const legacy = path.join(dataDir, 'db.json');
-
-  if (!sqlite) {
-    log('warn', 'SQLite not available in this Node.js version; using a JSON file. Upgrade to Node 22+ for SQLite.');
-    let store;
-    try { store = JSON.parse(fs.readFileSync(legacy, 'utf8')); } catch (e) { store = emptyStore(); }
-    return {
-      kind: 'json', file: legacy, store,
-      save() { const tmp = legacy + '.tmp'; fs.writeFileSync(tmp, JSON.stringify(store)); fs.renameSync(tmp, legacy); },
-      backup(dir) { fs.mkdirSync(dir, { recursive: true }); const f = path.join(dir, 'holdfast-' + stamp() + '.json'); fs.copyFileSync(legacy, f); return f; },
-      close() {}
-    };
-  }
-
   const db = new sqlite.DatabaseSync(dbFile);
-  db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;');
+  db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON;');
   db.exec('CREATE TABLE IF NOT EXISTS docs (col TEXT NOT NULL, id TEXT NOT NULL, ord INTEGER NOT NULL DEFAULT 0, json TEXT NOT NULL, PRIMARY KEY (col, id))');
   db.exec('CREATE TABLE IF NOT EXISTS schema_info (key TEXT PRIMARY KEY, value TEXT)');
   db.prepare('INSERT OR IGNORE INTO schema_info (key, value) VALUES (?, ?)').run('schema', '1');
@@ -52,7 +37,7 @@ function open(dataDir, emptyStore, log) {
   const count = db.prepare('SELECT COUNT(*) AS n FROM docs').get().n;
   if (count === 0 && fs.existsSync(legacy)) {
     try { store = Object.assign(emptyStore(), JSON.parse(fs.readFileSync(legacy, 'utf8'))); log('info', 'Imported existing data from db.json into SQLite'); }
-    catch (e) { log('error', 'Could not read old db.json: ' + e.message); }
+    catch (e) { db.close(); throw new Error('Legacy import failed', { cause: e }); }
   } else {
     for (const row of db.prepare('SELECT col, id, ord, json FROM docs ORDER BY col, ord').iterate()) {
       const val = JSON.parse(row.json);
@@ -81,39 +66,35 @@ function open(dataDir, emptyStore, log) {
     for (const k of META) if (store[k] !== undefined) visit('meta', k, store[k]);
     const gone = [...cache.keys()].filter((k) => !seen.has(k));
     if (!writes.length && !gone.length) return 0;
-    db.exec('BEGIN');
+    let next = ord;
+    const staged = [];
+    db.exec('BEGIN IMMEDIATE');
     try {
       for (const [col, id, json, key] of writes) {
-        let o = ordOf.get(key);
-        if (o === undefined) { o = ++ord; ordOf.set(key, o); }
+        const o = ordOf.get(key) ?? ++next;
         upsert.run(col, id, o, json);
-        cache.set(key, json);
+        staged.push([key, json, o]);
       }
-      for (const key of gone) { const i = key.indexOf('/'); del.run(key.slice(0, i), key.slice(i + 1)); cache.delete(key); ordOf.delete(key); }
+      for (const key of gone) {
+        const i = key.indexOf('/');
+        del.run(key.slice(0, i), key.slice(i + 1));
+      }
       db.exec('COMMIT');
-    } catch (e) { db.exec('ROLLBACK'); throw e; }
+    } catch (e) {
+      try { db.exec('ROLLBACK'); } catch { /* SQLite may already have rolled back */ }
+      throw e;
+    }
+    // The cache describes only durable rows. Retries must see every uncommitted change.
+    ord = next;
+    for (const [key, json, o] of staged) { cache.set(key, json); ordOf.set(key, o); }
+    for (const key of gone) { cache.delete(key); ordOf.delete(key); }
     return writes.length + gone.length;
   }
 
-  function backup(dir) {
-    fs.mkdirSync(dir, { recursive: true });
-    const f = path.join(dir, 'holdfast-' + stamp() + '.db');
-    if (fs.existsSync(f)) fs.unlinkSync(f);
-    db.exec("VACUUM INTO '" + f.replace(/'/g, "''") + "'");
-    return f;
-  }
-
   if (count === 0 && fs.existsSync(legacy)) { save(); fs.renameSync(legacy, legacy + '.imported'); }
-  return { kind: 'sqlite', file: dbFile, store, save, backup, close() { try { db.close(); } catch (e) { /* already closed */ } } };
+  const probe = db.prepare("INSERT OR REPLACE INTO schema_info(key,value) VALUES ('lastProbe',?)");
+  function checkWrite() { probe.run(String(Date.now())); }
+  return { checkWrite, kind: 'sqlite', file: dbFile, store, save, close() { try { db.close(); } catch (e) { /* already closed */ } } };
 }
 
-function stamp() { return new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-'); }
-
-function pruneBackups(dir, keep) {
-  try {
-    const files = fs.readdirSync(dir).filter((f) => f.startsWith('holdfast-')).sort();
-    files.slice(0, Math.max(0, files.length - keep)).forEach((f) => fs.unlinkSync(path.join(dir, f)));
-  } catch (e) { /* no backups yet */ }
-}
-
-module.exports = { open, pruneBackups };
+module.exports = { open };
