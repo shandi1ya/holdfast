@@ -288,8 +288,9 @@
 
   function strip(c, size, opts) {
     opts = opts || {};
-    var total = c.milestones.reduce(function (s, m) { return s + m.amount; }, 0) || 1;
-    var segs = c.milestones.map(function (m) {
+    var included = c.milestones.filter(m=>!m.removedByChange);
+    var total = included.reduce(function (s, m) { return s + m.amount; }, 0) || 1;
+    var segs = included.map(function (m) {
       var s = seg(m), grow = Math.max(m.amount / total, 0.06);
       var inner = size === 'lg' ? (s[2] ? ic(s[2]) : '') + amt(m.amount) : '';
       return '<div class="seg ' + s[0] + '" style="flex:' + grow + '" data-seg="' + m.id + '" title="' + esc(m.title + ': ' + s[1] + ', ' + rs(m.amount)) + '"' +
@@ -297,7 +298,7 @@
     }).join('');
     var html = '<div class="strip ' + size + '"' + (size !== 'lg' ? ' aria-hidden="true"' : '') + '>' + segs + '</div>';
     if (opts.labels) {
-      html += '<div class="strip-labels">' + c.milestones.map(function (m) {
+      html += '<div class="strip-labels">' + included.map(function (m) {
         return '<div style="flex:' + Math.max(m.amount / total, 0.06) + '"><b>' + esc(m.title) + '</b><span>' + seg(m)[1] + '</span></div>';
       }).join('') + '</div>';
     }
@@ -1491,8 +1492,8 @@
         '</div></section>').join('')+'<h2>Handover pack</h2>'+recordsHtml(c,'handover');
     } else if(tab==='payments') {
       html='<div class="panel"><h2>Practice payments</h2><p>Held '+rs(c.escrowHeld)+' · Released to freelancer '+rs(c.released)+'</p>'+
-        c.milestones.map(m=>'<div class="sumline"><span>'+esc(m.title)+' · '+esc(m.status)+(m.dispute?.outcome?' · Freelancer '+rs(m.dispute.outcome.toFreelancer):'')+'</span><b>'+rs(m.amount)+'</b></div>').join('')+
-        '<div class="sumline total"><span>Freelancer deposit · '+esc(c.stake.status)+'</span><b>'+rs(c.stake.amount)+'</b></div></div>';
+        c.milestones.filter(m=>!m.removedByChange).map(m=>'<div class="sumline"><span>'+esc(m.title)+' · '+esc(m.status)+(m.dispute?.outcome?' · Freelancer '+rs(m.dispute.outcome.toFreelancer):'')+'</span><b>'+rs(m.amount)+'</b></div>').join('')+
+        '<div class="sumline total"><span>Freelancer deposit · '+(c.stake.waived?'waived':c.status==='invited'?'proposed':esc(c.stake.status))+'</span><b>'+rs(c.stake.status==='none' && c.status!=='invited'?0:c.stake.amount)+'</b></div></div>';
     } else html=(tab==='changes'?termsHtml(c):'')+recordsHtml(c,tab);
     return nav+html+'<div class="sec"><h3>Export records</h3><div class="row">'+(Api.mode==='server'?'<button class="btn sm" data-export="pdf">PDF record</button>':'')+'<button class="btn sm" data-export="json">JSON</button></div></div>';
   }
@@ -1624,7 +1625,7 @@
   }
   function termsHtml(c) {
     var t = c.terms, s = c.stake;
-    var dep = s.status === 'held' ? rs(s.amount) + ' held' : s.status === 'returned' ? rs(s.amount) + ' returned' : s.status === 'forfeited' ? rs(s.amount) + ' paid to client' : s.waived ? 'Waived' : (c.status === 'invited' || s.status==='pending' ? rs(s.amount) + (c.terms.depositOnFunding?' on first funding':' on accept') : 'None');
+    var dep = c.myRole==='invitee' && S.me.reputation.depositWaived ? 'Waived' : s.status === 'held' ? rs(s.amount) + ' held' : s.status === 'returned' ? rs(s.amount) + ' returned' : s.status === 'forfeited' ? rs(s.amount) + ' paid to client' : s.waived ? 'Waived' : (c.status === 'invited' || s.status==='pending' ? rs(s.amount) + (c.terms.depositOnFunding?' on first funding':' on accept') : 'None');
     return '<div class="panel tight"><h3>Agreed rules</h3><dl class="dl">' +
       '<dt>Freelancer deposit</dt><dd>' + dep + '</dd><dt>Review window</dt><dd>' + t.reviewDays + ' days</dd>' +
       '<dt>Inactivity limit</dt><dd>' + t.inactivityDays + ' days'+(t.graceDays?' + 1 day of freelancer grace':'')+'</dd><dt>Cancellation fee</dt><dd>' + t.cancelFeePct + '%</dd>' +
@@ -1782,6 +1783,8 @@
   function bindContract(c, main) {
     $$('[data-quote]').forEach(b=>b.onclick=()=>quote(c,Number(b.dataset.quote),b.dataset.revision));
     if(c.pause) $$('[data-a]').forEach(b=>b.disabled=true);
+    var currentTab=$('.workspace [aria-current]');
+    if(currentTab && currentTab.parentElement.scrollWidth>currentTab.parentElement.clientWidth) currentTab.parentElement.scrollLeft=Math.max(0,currentTab.offsetLeft-currentTab.parentElement.offsetLeft-48);
     if(S.tab[c.id]==='files') c.milestones.forEach(m=>m.submissions.forEach(sb=>{
       var el=$('[data-version="'+sb.id+'"]');
       if(el) reviewPreview(el,c,m,sb);
@@ -1865,7 +1868,7 @@
       modal({
         title: 'Accept "' + c.title + '"?', confirm: 'Accept contract',
         sub: 'You\'ll work one milestone at a time, and only after the client has funded it.',
-        body: (c.stake.amount ? moves([[c.terms.depositOnFunding?'Deposit due on first funding':'Deposit due on acceptance', rs(c.stake.amount)], ['Wallet after deposit', rs(S.me.user.wallet - c.stake.amount)]]) +
+        body: (c.stake.amount && !S.me.reputation.depositWaived ? moves([[c.terms.depositOnFunding?'Deposit due on first funding':'Deposit due on acceptance', rs(c.stake.amount)], ['Wallet after deposit', rs(S.me.user.wallet - c.stake.amount)]]) +
           '<p class="small">You get the deposit back when the contract ends normally. It goes to the client only if you go silent for ' + (c.terms.inactivityDays+(c.terms.graceDays||0)) + ' days on funded work, or withdraw mid-milestone.</p>' : '<p>No deposit is needed.</p>') +
           '<dl class="dl" style="margin:12px 0"><dt>Milestones</dt><dd>' + c.milestones.length + ', ' + rs(c.total) + ' in total</dd><dt>Review window</dt><dd>' + c.terms.reviewDays + ' days</dd><dt>Inactivity limit</dt><dd>' + c.terms.inactivityDays + ' days</dd><dt>Cancellation fee</dt><dd>' + c.terms.cancelFeePct + '%</dd></dl>' +
           '<label class="check"><input type="checkbox" name="agree"><span>I\'ve read the milestones and these rules, and I agree to them.</span></label>' +
@@ -1880,7 +1883,8 @@
       m = m || find(c, c.nextToFund);
       modal({
         title: 'Fund "' + m.title + '"', confirm: 'Fund ' + rs(m.amount),
-        body: moves([['From your wallet into escrow', rs(m.amount)], ['Wallet after deposit', rs(S.me.user.wallet - m.amount)]]) +
+        body: moves([['From your wallet into escrow', rs(m.amount)], ['Wallet after funding', rs(S.me.user.wallet - m.amount)]]) +
+          (c.stake.status==='pending'?'<p class="small">This also holds the agreed '+rs(c.stake.amount)+' deposit from the freelancer’s wallet.</p>':'') +
           '<p class="small">The freelancer can see the money is there but can\'t touch it. It\'s released when you approve the work, or automatically ' + c.terms.reviewDays + ' days after they submit if you don\'t respond.</p>',
         onConfirm: function () { return doAction(c, { action: 'fund', milestoneId: m.id }, 'Funded ' + rs(m.amount)); }
       });
@@ -1973,7 +1977,7 @@
       modal({
         title: 'Withdraw from this contract?', confirm: 'Withdraw', danger: true,
         body: (working ? moves([['Escrow back to the client', rs(c.milestones.filter(function (m) { return m.status === 'funded' || m.status === 'revision'; }).reduce(function (s, m) { return s + m.amount; }, 0))], ['Your deposit, to the client', rs(c.stake.amount)]])
-          : moves([['Your deposit, back to you', rs(c.stake.amount)]])) +
+          : c.stake.status==='held' ? moves([['Your deposit, back to you', rs(c.stake.amount)]]) : '<p>No deposit has been collected.</p>') +
           '<p class="small">Your check-ins stay in the handover pack for whoever takes over. This counts as an abandonment on your trust score.</p>',
         onConfirm: function () { return doAction(c, { action: 'withdraw' }, 'You withdrew'); }
       });
@@ -1993,7 +1997,7 @@
       modal({
         title: 'Close the contract?', confirm: 'Close the contract', danger: true,
         sub: 'The client hasn\'t funded the next milestone or responded in ' + c.terms.inactivityDays + ' days.',
-        body: moves([['Cancellation fee from the client', rs(Math.round(rest * c.terms.cancelFeePct / 100))], ['Your deposit, back to you', rs(c.stake.amount)]]) + '<p class="small">Anything the client can\'t pay is shown on their trust score.</p>',
+        body: moves([['Cancellation fee from the client', rs(Math.round(rest * c.terms.cancelFeePct / 100))], ['Deposit returned', rs(c.stake.status==='held'?c.stake.amount:0)]]) + '<p class="small">Anything the client can\'t pay is shown on their trust score.</p>',
         onConfirm: function () { return doAction(c, { action: 'endGhosted' }, 'Contract closed'); }
       });
     },
