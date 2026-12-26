@@ -1,5 +1,5 @@
 # Build at the repository root with docker build -f deploy/Dockerfile -t holdfast .
-FROM node:24-alpine
+FROM node:26-alpine
 WORKDIR /app
 RUN apk add --no-cache restic clamav && mkdir -p /data && chown node:node /data
 COPY package*.json ./
