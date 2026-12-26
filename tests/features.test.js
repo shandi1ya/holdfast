@@ -56,7 +56,12 @@ test('forgot/reset password: no account probing, single-use link, signs out ever
   s.ok(s.call(null, 'POST', '/api/password/forgot', { email: 'nobody@nowhere.com' }));
   assert.strictEqual(s.store.outbox.length, n, 'no email for unknown address, same reply');
   s.ok(s.call(null, 'POST', '/api/password/forgot', { email: 'client@demo.in' }));
+  const old = s.tokenFrom(s.lastMail('client@demo.in'), 'reset');
+  Object.values(s.store.users).find(u=>u.email==='client@demo.in').mailLog.reset[0]-=121000; // after the resend cooldown
+  s.ok(s.call(null, 'POST', '/api/password/forgot', { email: 'client@demo.in' }));
   const rt = s.tokenFrom(s.lastMail('client@demo.in'), 'reset');
+  assert.notEqual(rt,old);
+  assert.equal(s.call(null, 'POST', '/api/password/reset', {token:old,password:'new-strong-pass-9'}).status,400);
   s.ok(s.call(null, 'POST', '/api/password/reset', { token: rt, password: 'new-strong-pass-9' }));
   assert.strictEqual(s.call(s.C, 'GET', '/api/me').status, 401, 'old session ended');
   assert.strictEqual(s.call(null, 'POST', '/api/password/reset', { token: rt, password: 'another-pass-99' }).status, 400);

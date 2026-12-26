@@ -124,7 +124,7 @@ if (runtime.production && (store.clock.offsetMs || Object.values(store.users).so
 const files = createFileStore(path.join(CFG.dataDir, 'files'), log, runtime.scan);
 const moved = files.migrate(store);
 if (moved) log('info', 'Moved ' + moved + ' uploaded files out of the database onto disk');
-const mailer = createMailer(CFG.smtp, log);
+const mailer = createMailer(CFG.smtp, log, db.deadLetter);
 // lock down files made by older versions too
 (function lockDown(dir, depth) {
   try {
@@ -146,7 +146,7 @@ function onChange(ids) {
 }
 function flushPush() {
   pushTimer = null;
-  pendingPush.forEach((id) => (streams.get(id) || []).forEach((res) => { try { res.write('event: change\ndata: {}\n\n'); } catch (e) { /* closed */ } }));
+  pendingPush.forEach((id) => (streams.get(id) || []).forEach((res) => { try { if (res.writableNeedDrain) return res.destroy(); res.write('event: change\ndata: {}\n\n'); } catch (e) { /* closed */ } }));
   pendingPush.clear();
 }
 
@@ -310,9 +310,15 @@ async function handleGoogle(req, res, ctx) {
 }
 
 /* ---------- API ---------- */
+let uploads=0;
 function readBody(req, res, cb) {
   let size = 0;
   const limit = req.url.split('?')[0] === '/api/files' ? MAX_BODY : req.url.startsWith('/api/client-errors') ? 512 : MAX_JSON;
+  if (limit===MAX_BODY) {
+    if (uploads>=4) return sendJson(res,503,{error:'Upload capacity reached. Try again shortly.'},{'Retry-After':'5'});
+    uploads++;
+    res.once('close',()=>{ uploads--; });
+  }
   const chunks = [];
   req.on('data', (c) => {
     size += c.length;
@@ -342,7 +348,7 @@ function handleApi(req, res, ctx) {
   // and, when the browser says where it came from, come from our own site.
   if (req.method !== 'GET' && req.method !== 'HEAD' && !bearer) {
     const origin = req.headers.origin;
-    if (!req.headers['x-holdfast'] || (origin && origin !== PUBLIC_ORIGIN && (runtime.production || !sameHost(origin, req)))) {
+    if (req.headers['sec-fetch-site']==='cross-site' || !req.headers['x-holdfast'] || (origin && origin !== PUBLIC_ORIGIN && (runtime.production || !sameHost(origin, req)))) {
       return sendJson(res, 403, { error: 'This request was blocked because it did not come from the Holdfast website.' });
     }
   }
@@ -384,7 +390,7 @@ function handleApi(req, res, ctx) {
     const set = streams.get(uid);
     if (set.size >= 10) { const first = set.values().next().value; set.delete(first); try { first.end(); } catch (e) { /* closed */ } }
     set.add(res);
-    const ping = setInterval(() => { try { res.write(': ping\n\n'); } catch (e) { /* closed */ } }, 25000);
+    const ping = setInterval(() => { try { if (res.writableNeedDrain) return res.destroy(); res.write(': ping\n\n'); } catch (e) { /* closed */ } }, 25000);
     req.on('close', () => { clearInterval(ping); set.delete(res); if (!set.size) streams.delete(uid); });
     return;
   }
@@ -446,6 +452,8 @@ function handleApi(req, res, ctx) {
         if (!files.enabled) return sendJson(res, 503, { error: 'Uploads are temporarily disabled.' });
         if (typeof body.data !== 'string' || !body.data || body.data.length > MAX_BODY) return sendJson(res, 400, { error: 'Invalid file' });
         if (!hasSpace(CFG.dataDir, runtime.reserve + body.data.length * 2)) return unavailable(res);
+        const check=files.preflight(body.data,body.name,CFG.maxUploadMb*1048576);
+        if (!check.ok) return sendJson(res,check.status||415,{error:check.error});
         if (!await scanJob(()=>files.inspect(body.data))) return sendJson(res, 503, { error: 'Upload could not be cleared by the scanner.' });
         ctx.inspected = body.data;
       }
@@ -456,17 +464,22 @@ function handleApi(req, res, ctx) {
         ? await security.passkey(url.pathname.slice('/api/auth/key/'.length),body,token,ctx,app,store)
         : app.handle(req.method, req.url, body, token, ctx);
       const extra = {};
+      if (result.status===200 && req.method==='POST' && cookieToken && !bearer &&
+          /^\/api\/(?:account\/(?:password|confirm-mfa|remove-mfa|remove-key)|auth\/key\/save)(?:\/|$)/.test(url.pathname)) {
+        const next=app.rotateSession(token);
+        if (next) extra['Set-Cookie']=sessionCookie(next);
+      }
       // Browsers get the session as an HttpOnly cookie rather than a token they could leak
       if (result.status === 200 && result.body && typeof result.body.token === 'string') {
         extra['Set-Cookie'] = /^\/api\/google\//.test(url.pathname) ? [sessionCookie(result.body.token), oauthCookie(null)] : sessionCookie(result.body.token);
         if (browser) { result.body = Object.assign({}, result.body); delete result.body.token; result.body.cookie = true; }
       }
       if (result.status === 200 && /^\/api\/(logout|account\/delete)/.test(url.pathname) && cookieToken) extra['Set-Cookie'] = sessionCookie(null);
-      if (result.status === 401 && cookieToken && !bearer) extra['Set-Cookie'] = sessionCookie(null);
+      // A late 401 from a parallel read must never erase a newly rotated cookie.
       if (!save()) return unavailable(res);
       if (url.pathname === '/api/admin/stats' && result.status===200) {
         result.body.latency=metrics.stats();
-        result.body.errors=diagnostics.recent();
+        result.body.errors=diagnostics.recent().concat(db.failedMail().map(x=>({...x,source:'mail',area:'delivery',kind:x.reason})));
       }
       sendJson(res, result.status, result.body, extra);
       if (result.status >= 500) log('error', 'API error', { path: url.pathname, status: result.status });
@@ -481,9 +494,11 @@ function handleApi(req, res, ctx) {
 function sameHost(origin, req) { try { return new URL(origin).host === req.headers.host; } catch (e) { return false; } }
 
 /* ---------- server ---------- */
+let stopping=false;
 function onRequest(req, res) {
   securityHeaders(res, SECURE_COOKIE);
   if (req.url==='/api/livez' && req.method==='GET') return sendJson(res,200,{ok:true});
+  if (stopping) return sendJson(res,503,{error:'Restarting'},{'Retry-After':'5'});
   if (req.url.startsWith('/api/')) {
     metrics.observe(req,res);
     diagnostics.api(req.url,res);
@@ -545,7 +560,7 @@ function backup() {
     if (!backupHealthy) log('error', 'Backup incomplete. Check disk space, attachments and remote settings.');
   });
 }
-setTimeout(backup, 5000).unref();
+jobs.push(setTimeout(backup, 5000).unref());
 jobs.push(setInterval(backup, 24 * 3600 * 1000));
 // AI summaries of disputes (advisory)
 let aiBusy = false;
@@ -558,11 +573,13 @@ async function aiJob() {
       if (!rec) continue;
       try {
         const summary = await summaryBreaker(()=>ai.summarise(ai.minimise(rec), { apiKey: CFG.aiKey, model: CFG.aiModel }));
+        if (stopping) return;
         summary.flags = [...ai.scanText(rec)];
         app.setAiSummary(d.contractId, d.milestoneId, summary);
         save();
       }
       catch (e) {
+        if (stopping) return;
         log('warn', 'AI summary failed', { error: e.message });
         // a reply that tried to decide the case is not retried: the arbitrators use the evidence and the rule-based review
         if (/discarded/.test(e.message)) { app.setAiSummary(d.contractId, d.milestoneId, { discarded: true, flags: [...ai.scanText(rec)] }); save(); continue; }
@@ -575,11 +592,26 @@ if (CFG.aiKey) jobs.push(setInterval(aiJob, 60000));
 
 /* ---------- start and stop ---------- */
 function shutdown(sig) {
+  if (stopping) return;
+  stopping=true;
   log('info', 'Stopping (' + sig + ')…');
   jobs.forEach(clearInterval);
   streams.forEach((set) => set.forEach((r) => { try { r.end(); } catch (e) { /* closed */ } }));
-  server.close(async () => { save(); db.close(); web.close(); await metrics.close(); process.exit(0); });
-  setTimeout(() => { save(); db.close(); process.exit(0); }, 5000).unref();
+  const force=setTimeout(()=>server.closeAllConnections(),5000);
+  setTimeout(()=>process.exit(1),10000).unref();
+  server.close(async () => {
+    clearTimeout(force);
+    const saved=save();
+    // A snapshot publishes its manifest and files before the database. Give it
+    // the same drain window as SMTP without delaying shutdown indefinitely.
+    const deadline=Date.now()+2500;
+    await mailer?.close(2500);
+    while (copying && Date.now()<deadline) await new Promise(resolve=>setTimeout(resolve,50));
+    web.close();
+    await metrics.close();
+    db.close();
+    process.exit(saved?0:1);
+  });
 }
 process.on('SIGINT', () => shutdown('SIGINT'));
 process.on('SIGTERM', () => shutdown('SIGTERM'));

@@ -73,12 +73,29 @@ for (const name of fs.readdirSync(path.join(OUT,'pages'))) {
   fs.renameSync(file,path.join(chunks,version));
 }
 fs.writeFileSync(entry,ui);
+// Fingerprint only public, fully rendered assets. HTML is always revalidated.
+const assets=path.join(OUT,'assets');
+fs.mkdirSync(assets);
+const versions=new Map();
+for (const name of ['core.js','ui.js','site.js','theme.js','styles.css','studio.css']) {
+  let source=fs.readFileSync(path.join(OUT,name),'utf8');
+  if (name==='ui.js') source=source.replaceAll("import('./chunks/","import('../chunks/");
+  if (name.endsWith('.css')) source=source.replaceAll('url(guilloche.svg)','url(/guilloche.svg)');
+  const hash=createHash('sha256').update(source).digest('hex').slice(0,20);
+  const version=hash+'-'+name;
+  fs.writeFileSync(path.join(assets,version),source);
+  versions.set(name,'/assets/'+version);
+}
 const webp=!/^(0|off|no|false)$/i.test(env.REVIEW_WEBP || '');
 for (const filename of fs.readdirSync(OUT).filter(n=>n.endsWith('.html'))) {
   const file=path.join(OUT,filename);
   const metadata=(staging?'<meta name="hf-stage" content="preview"><meta name="robots" content="noindex,nofollow">':'')+
     (!webp?'<meta name="hf-webp" content="off">':'');
-  if(metadata) fs.writeFileSync(file,fs.readFileSync(file,'utf8').replace('</head>',metadata+'\n</head>'));
+  let html=fs.readFileSync(file,'utf8');
+  if (metadata) html=html.replace('</head>',metadata+'\n</head>');
+  html=html.replace(/(src|href)="\/?([\w.-]+)"/g,(match,key,name)=>
+    versions.has(name)?key+'="'+versions.get(name)+'"':match);
+  fs.writeFileSync(file,html);
 }
 if(staging) fs.writeFileSync(path.join(OUT,'robots.txt'),'User-agent: *\nDisallow: /\n');
 fs.writeFileSync(path.join(OUT,'healthz.json'),JSON.stringify({app:'holdfast',ok:true,mode:staging?'preview':'demo'}));

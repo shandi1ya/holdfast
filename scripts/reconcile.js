@@ -47,17 +47,22 @@ function snapshot(file) {
 }
 
 // A separate, append-only practice mirror. An inconsistent destination aborts the whole import.
-async function mirror(client,rows) {
-  await client.query('BEGIN');
+async function mirror(client,rows,readOnly=false) {
+  await client.query(readOnly?'BEGIN READ ONLY':'BEGIN');
   try {
     const guard = await client.query(`
       SELECT row_security_active(oid) AND relowner <> current_user::regrole AS active
       FROM pg_catalog.pg_class WHERE oid='public.holdfast_practice_postings'::regclass`);
     assert.equal(guard.rows[0]?.active,true,'Use a restricted role and enable mirror row security');
-    // Serialize imports without granting UPDATE or DELETE to the writer.
-    await client.query('SELECT pg_advisory_xact_lock(120081,1)');
-    for (const row of rows) {
-      await client.query('INSERT INTO public.holdfast_practice_postings (tx,leg,account,amount,at_ms) VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING',row);
+    if (readOnly) {
+      const rights=await client.query("SELECT has_table_privilege(current_user,'public.holdfast_practice_postings','INSERT,UPDATE,DELETE,TRUNCATE') AS editable");
+      assert.equal(rights.rows[0]?.editable,false,'Use a read-only mirror login');
+    } else {
+      // Serialize imports without granting UPDATE or DELETE to the writer.
+      await client.query('SELECT pg_advisory_xact_lock(120081,1)');
+      for (const row of rows) {
+        await client.query('INSERT INTO public.holdfast_practice_postings (tx,leg,account,amount,at_ms) VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING',row);
+      }
     }
     const result = await client.query('SELECT tx,leg,account,amount,at_ms FROM public.holdfast_practice_postings');
     assert.equal(result.rows.length,rows.length,'Mirror size mismatch');
@@ -70,8 +75,11 @@ async function mirror(client,rows) {
 async function main() {
   const rows=reconcile(snapshot(path.resolve(process.env.DATA_DIR || 'data','holdfast.db')));
   console.log('Reconciled '+rows.length/2+' practice transactions.');
-  if(!process.argv.includes('--mirror')) return;
-  const connectionString=process.env.PRACTICE_MIRROR_URL;
+  const readOnly=process.argv.includes('--verify-replica');
+  if (readOnly && process.argv.includes('--mirror')) throw Error('Choose either verification or import');
+  if (!readOnly && !process.argv.includes('--mirror')) return;
+  const connectionString=readOnly?process.env.PRACTICE_REPLICA_URL:process.env.PRACTICE_MIRROR_URL;
+  if (readOnly && !connectionString) throw Error('Set PRACTICE_REPLICA_URL');
   if(!connectionString) throw Error('Set PRACTICE_MIRROR_URL for a dedicated PostgreSQL database');
   const target=new URL(connectionString);
   if(target.search || !['postgres:','postgresql:'].includes(target.protocol)) throw Error('Use a PostgreSQL URL without query options');
@@ -79,12 +87,12 @@ async function main() {
     connectionString,ssl:{rejectUnauthorized:true},max:2,
     connectionTimeoutMillis:10000,idleTimeoutMillis:10000,statement_timeout:30000
   });
-  try { await importMirror(pool,rows); console.log('Verified PostgreSQL practice mirror.'); }
+  try { await importMirror(pool,rows,readOnly); console.log('Verified PostgreSQL practice mirror.'); }
   finally { await pool.end(); }
 }
-async function importMirror(pool,rows) {
+async function importMirror(pool,rows,readOnly=false) {
   const client=await pool.connect();
-  try { await mirror(client,rows); }
+  try { await mirror(client,rows,readOnly); }
   catch(e) { client.release(true); throw e; }
   client.release();
 }

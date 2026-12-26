@@ -147,7 +147,10 @@
     }
     function need(cond, msg, status) { if (!cond) fail(status || 400, msg); }
     function str(v, max) { return String(v == null ? '' : v).trim().slice(0, max || 2000); }
-    function int(v) { var n = Math.round(Number(v)); return isFinite(n) ? n : NaN; }
+    function int(v) {
+      if (typeof v === 'string' && /^-?\d+$/.test(v.trim())) v=Number(v);
+      return Number.isSafeInteger(v) ? v : NaN;
+    }
     function money(n) { return '₹' + Number(n).toLocaleString('en-IN'); }
 
     /* ---------------- small helpers ---------------- */
@@ -668,11 +671,17 @@
     /* ================================== ACTIONS ================================== */
     var CLOSED = ['completed', 'ended_early', 'cancelled', 'declined', 'ended_client_unresponsive'];
     function buildMilestone(m, i) {
+      need(m && typeof m==='object' && typeof m.title==='string' && m.title.trim().length<=120,'Use a milestone title of up to 120 characters');
       var t = str(m.title, 120); need(t, 'Milestone ' + (i + 1) + ' needs a title');
       var amt = int(m.amount); need(amt >= 1 && amt <= 10000000, 'Milestone ' + (i + 1) + ' needs an amount');
       var due = int(m.dueDays); need(due >= 1 && due <= 365, 'Milestone ' + (i + 1) + ': due in 1–365 days');
-      var rev = int(m.revisionsAllowed); if (isNaN(rev)) rev = 2; need(rev >= 0 && rev <= 10, 'Revisions must be 0–10');
-      var items = (Array.isArray(m.checklist) ? m.checklist : String(m.checklist || '').split('\n')).map(function (x) { return str(x, 200); }).filter(Boolean);
+      var rev = m.revisionsAllowed == null ? 2 : int(m.revisionsAllowed); need(rev >= 0 && rev <= 10, 'Revisions must be 0–10');
+      need(m.description==null || typeof m.description==='string' && m.description.trim().length<=1000,'Use up to 1,000 characters in the milestone description');
+      need(typeof m.checklist==='string' || Array.isArray(m.checklist) || m.checklist==null,'Enter a checklist of text items');
+      var criteria=Array.isArray(m.checklist)?m.checklist:String(m.checklist || '').split('\n');
+      need(criteria.every(x=>typeof x==='string' && x.trim().length<=200),'Each acceptance criterion must have at most 200 characters');
+      var items=criteria.map(x=>x.trim()).filter(Boolean);
+      need(items.length<=15,'Use at most 15 acceptance criteria per milestone');
       need(items.length >= 1, 'Milestone ' + (i + 1) + ' needs at least one "done when" checklist item');
       return {
         id: 'm' + (i + 1) + '_' + randomId().replace(/[^a-z0-9]/gi, '').slice(0, 4), idx: i, title: t, description: str(m.description, 1000), amount: amt, dueDays: due,
@@ -699,6 +708,9 @@
     function createContract(user, b, ctx) {
       need(user.role === 'client', 'Only clients create contracts', 403);
       needVerified(user);
+      need(typeof b.title==='string' && b.title.trim().length<=120,'Use a project title of up to 120 characters');
+      need(b.description==null || typeof b.description==='string' && b.description.trim().length<=3000,'Use up to 3,000 characters in the description');
+      need(typeof b.freelancerEmail==='string' && b.freelancerEmail.trim().length<=200,'Enter a valid freelancer email');
       var title = str(b.title, 120);
       need(title, 'Give the project a title');
       var email = str(b.freelancerEmail, 200).toLowerCase();
@@ -708,7 +720,7 @@
       need(ms.length >= 1 && ms.length <= 12, 'Add between 1 and 12 milestones');
       var milestones = ms.map(function (m, i) { return buildMilestone(m, i); });
       var T = b.terms || {};
-      function term(v, lo, hi, def, label) { var n = int(v); if (isNaN(n)) n = def; need(n >= lo && n <= hi, label + ' must be ' + lo + '–' + hi); return n; }
+      function term(v, lo, hi, def, label) { var n = v == null ? def : int(v); need(n >= lo && n <= hi, label + ' must be ' + lo + '–' + hi); return n; }
       var terms = {
         proof: !DEMO || T.proof === true, graceDays: 1, depositOnFunding: true,
         stakePct: term(T.stakePct, 0, 30, 10, 'Freelancer deposit %'),
@@ -1251,6 +1263,16 @@
       store.sessions[sessKey(token)] = { id: randomId().slice(0, 10), userId: u.id, created: t, lastSeen: t, exp: t + SESSION_IDLE, ip: (ctx && ctx.ip) || null, ua: ctx && ctx.ua ? String(ctx.ua).slice(0, 200) : null };
       return token;
     }
+    // Renew a browser session after a credential change without extending its maximum life.
+    function rotateSession(token) {
+      var key=sessKey(token), current=store.sessions[key];
+      if (!current || current.exp<=realNow()) return null;
+      var next=randomId()+randomId()+randomId()+randomId();
+      delete store.sessions[key];
+      store.sessions[sessKey(next)]=current;
+      store.users[current.userId]._sessionKey=sessKey(next);
+      return next;
+    }
     function endSessions(userId, exceptKey) {
       Object.keys(store.sessions).forEach(function (k) { if (store.sessions[k].userId === userId && k !== exceptKey) delete store.sessions[k]; });
     }
@@ -1307,7 +1329,14 @@
       notify(u.id, 'Welcome to Holdfast, ' + name + '!', null, 'activity');
       return u;
     }
+    function invalidateLinks(kind,id) {
+      Object.keys(store.tokens).forEach(function (key) {
+        var link=store.tokens[key];
+        if (link.kind===kind && link.userId===id) delete store.tokens[key];
+      });
+    }
     function oneTimeToken(kind, u, extra, ttl) {
+      invalidateLinks(kind,u.id);
       var tok = randomId() + randomId() + randomId();
       store.tokens[sessKey(kind + ':' + tok)] = Object.assign({ kind: kind, userId: u.id, exp: realNow() + ttl }, extra || {});
       return tok;
@@ -1488,6 +1517,7 @@
           need(vu && !vu.deleted, 'Account not found', 404);
           if (vt.newEmail) {
             need(!findByEmail(vt.newEmail) || findByEmail(vt.newEmail).id === vu.id, 'That email is already used by another account', 409);
+            invalidateLinks('reset',vu.id);
             var old = vu.email; vu.email = vt.newEmail; vu.pendingEmail = null; vu.googleId = null;
             sendMail(old, 'Your Holdfast email was changed', 'Your Holdfast email is now ' + vu.email + '. If you didn\'t do this, reset your password right away: ' + link('forgot'));
           }
@@ -1507,6 +1537,8 @@
           var rr = useToken('reset', body.token), ru = store.users[rr.userId];
           need(ru && !ru.deleted, 'Account not found', 404);
           setPassword(ru, pw, ctx); ru.emailVerified = true; delete ru.loginLock;
+          invalidateLinks('reset',ru.id);
+          invalidateLinks('verify',ru.id); ru.pendingEmail=null;
           endSessions(ru.id);
           sendMail(ru.email, 'Your Holdfast password was changed', 'Your password was just changed and you were signed out everywhere. If this wasn\'t you, reset it again and contact support.');
           return ok({ ok: true });
@@ -1569,6 +1601,7 @@
           var np = String(body.password || ''); strongEnough(np);
           if (u.pass) need(checkPass(u, body.current, ctx), 'Your current password is wrong', 400);
           setPassword(u, np, ctx);
+          invalidateLinks('reset',u.id);
           endSessions(u.id, u._sessionKey);
           sendMail(u.email, 'Your Holdfast password was changed', 'Your password was changed and other devices were signed out. If this wasn\'t you, reset your password: ' + link('forgot'));
           return ok(meView(u));
@@ -1719,8 +1752,8 @@
         /* files */
         if (route('POST', 'files')) {
           var data = String(body.data || '');
-          var size = Math.floor(data.length * 3 / 4);
-          need(data && /^[A-Za-z0-9+/=]+$/.test(data), 'File data missing');
+          need(typeof body.data==='string' && data && data.length%4===0 && /^[A-Za-z0-9+/]+={0,2}$/.test(data), 'Invalid file data');
+          var size = data.length*3/4 - (data.endsWith('==')?2:data.endsWith('=')?1:0);
           need(size <= maxFileBytes, 'File too large (max ' + Math.round(maxFileBytes / 1024 / 1024 * 10) / 10 + ' MB)');
           var fname = str(body.name, 200).replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_') || 'file';
           var file = { id: nextId('f'), ownerId: u.id, name: fname, type: str(body.type, 100) || 'application/octet-stream', size: size, at: now() };
@@ -1864,7 +1897,7 @@
     return {
       flags: flags, handle: handle, tick: tick, seedDemo: seedDemo, now: now, googleSignIn: googleSignIn, flushEmails: flushEmails,
       disputeRecord: disputeRecord, setAiSummary: setAiSummary, disputesNeedingAi: disputesNeedingAi,
-      securityNotice: securityNotice, passkeySession: newSession,
+      securityNotice: securityNotice, passkeySession: newSession, rotateSession:rotateSession,
       userIdFor: function (token) { try { return authed(token).id; } catch (e) { return null; } }
     };
   }

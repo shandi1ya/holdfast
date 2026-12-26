@@ -1,0 +1,61 @@
+# Example for the optional stateless frontend only. Supply a pinned image
+# and your HTTPS origin. Route /api and /auth to the single writer separately.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: holdfast-web
+spec:
+  selector:
+    matchLabels: {app: holdfast-web}
+  template:
+    metadata:
+      labels: {app: holdfast-web}
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: web
+          image: registry.example.invalid/holdfast:replace
+          command: ["node", "server/web.js"]
+          env:
+            - {name: PUBLIC_URL, value: "https://holdfast.example.invalid"}
+            - {name: HOST, value: "0.0.0.0"}
+            - {name: PORT, value: "3000"}
+          ports:
+            - {name: http, containerPort: 3000}
+          readinessProbe:
+            httpGet: {path: /readyz, port: http}
+            periodSeconds: 5
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {cpu: "1", memory: 512Mi}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities: {drop: ["ALL"]}
+            seccompProfile: {type: RuntimeDefault}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: holdfast-web
+spec:
+  selector: {app: holdfast-web}
+  ports:
+    - {port: 80, targetPort: http}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: holdfast-web
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: holdfast-web}
+  minReplicas: 2
+  maxReplicas: 6
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target: {type: Utilization, averageUtilization: 65}

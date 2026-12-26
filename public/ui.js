@@ -59,7 +59,31 @@
       catch (e) { toast('Browser storage is full. Reset the demo to free space.', true); }
     },
     resetLocal: function () { Store.del('hf-demo-store'); Store.del('hf-token-local'); location.hash = ''; location.reload(); },
+    reads:new Map(),
     call: function (method, path, body) {
+      if (method!=='GET' || this.mode!=='server') {
+        this.reads.clear();
+        return this.request(method,path,body);
+      }
+      if (this.reads.has(path)) return this.reads.get(path);
+      const attempt=async n=>{
+        try { return await this.request(method,path,body); }
+        catch (e) {
+          if (n>=2 || !e.transient || this.reads.get(path)!==task) throw e;
+          const delay=Math.max(e.retryMs || 0,250*2**n+Math.random()*100);
+          if (delay>3000) throw e;
+          await new Promise(done=>setTimeout(done,delay));
+          if (this.reads.get(path)!==task) throw e;
+          return attempt(n+1);
+        }
+      };
+      const task=attempt(0).finally(()=>{
+        if (this.reads.get(path)===task) this.reads.delete(path);
+      });
+      this.reads.set(path,task);
+      return task;
+    },
+    request: function (method,path,body) {
       var self = this;
       if (this.mode === 'local') {
         return new Promise(function (resolve, reject) {
@@ -79,11 +103,15 @@
         return r.json().catch(function () { return { error: r.status === 413 ? 'That file is too large.' : 'The server sent an unreadable reply. Try again.' }; }).then(function (j) {
           if (r.ok) { if (j && j.cookie && !j.token) j.token = 'cookie'; return j; }
           if (r.status===428 && method==='POST' && !body?.otp) return challengeCode().then(otp=>self.call(method,path,Object.assign({},body,{otp})));
-          throw apiErr(r.status, j.error);
+          const err=apiErr(r.status,j.error);
+          err.transient=[502,503,504].includes(r.status);
+          const wait=r.headers?.get?.('Retry-After');
+          if (wait) err.retryMs=/^\d+$/.test(wait)?Number(wait)*1000:Date.parse(wait)-Date.now();
+          throw err;
         });
       }, function (error) {
         if (error.name==='TimeoutError') throw apiErr(0,method==='GET'?'Request timed out. Try again.':'No confirmation received. Check your latest activity before retrying.');
-        throw apiErr(0, 'Can\'t reach Holdfast. Check your internet connection and try again.'); });
+        throw Object.assign(apiErr(0, 'Can\'t reach Holdfast. Check your internet connection and try again.'),{transient:error.name==='TypeError'}); });
     },
     // downloads: the server sends real files; the in-browser demo builds them here
     download: function (path, name, makeLocal) {
@@ -94,7 +122,7 @@
         setTimeout(function () { URL.revokeObjectURL(url); }, 4000);
       });
     },
-    setToken: function (t) { this.token = t; if (this.tour) return; if (t) Store.set('hf-token-' + this.mode, t); else Store.del('hf-token-' + this.mode); }
+    setToken: function (t) { this.reads.clear(); this.token = t; if (this.tour) return; if (t) Store.set('hf-token-' + this.mode, t); else Store.del('hf-token-' + this.mode); }
   };
   function apiErr(status, msg) { var e = new Error(msg || 'Error'); e.status = status; return e; }
 
@@ -461,7 +489,7 @@
         toast, busy, errBox, validate, filled, isEmail, fieldError, identify, modal, skeleton,
         shell, route, go, setMeta, loadMe, strip, trust, moves, ring, seg, nextSteps, cchip, moneyKey,
         openFile, uploadInput, safeUrl, find, canChange, starsHtml, blockToggle, reportModal, splitBar,
-        navigation,current},...args);
+        navigation,current,pageError},...args);
     } catch {
       if(!current()) return;
       reportError('page-load');
@@ -470,7 +498,49 @@
       $('[data-reload]').onclick=()=>location.reload();
     }
   }
+  function pageError(e) {
+    $('#content').innerHTML=errBox(e.message || 'This page could not load.')+
+      '<button class="btn" data-retry>Try again</button>';
+    $('[data-retry]').onclick=route;
+  }
+  const positions=new Map();
+  let positionKey=null, restoring;
+  if ('scrollRestoration' in history) history.scrollRestoration='manual';
+  function restorePosition(view,h) {
+    if (!['contract','person','settings','admin','home','wallet','profile'].includes(view)) return;
+    const key=S.me.user.id+'|'+h;
+    if (view==='wallet' && navigation.wallet?.user!==S.me.user.id)
+      navigation.wallet={user:S.me.user.id,all:false,offset:0};
+    const root=$('#content');
+    // Wait for the real content, including lazy modules, before restoring a long page.
+    const done=()=>{
+      if (!root.firstElementChild || root.querySelector('.skel')) return;
+      restoring.disconnect();
+      positionKey=key;
+      window.scrollTo(0,positions.get(key)||0);
+    };
+    restoring=new MutationObserver(done);
+    restoring.observe(root,{childList:true});
+  }
+  document.addEventListener('keydown',function(e) {
+    if (e.altKey || e.ctrlKey || e.metaKey || !['ArrowRight','ArrowLeft','Home','End'].includes(e.key)) return;
+    const selector=['[data-atab]','[data-tab]','[data-f]'].find(x=>e.target.matches?.(x));
+    if (!selector) return;
+    const buttons=Array.from(e.target.parentElement.querySelectorAll(selector+':not(:disabled)'));
+    const n=buttons.length;
+    const i=e.key==='Home'?0:e.key==='End'?n-1:(buttons.indexOf(e.target)+(e.key==='ArrowRight'?1:-1)+n)%n;
+    e.preventDefault();
+    buttons[i]?.focus();
+  });
   function route() {
+    restoring?.disconnect();
+    if (positionKey) {
+      positions.delete(positionKey);
+      positions.set(positionKey,window.scrollY);
+      if (positions.size>40) positions.delete(positions.keys().next().value);
+      positionKey=null;
+    }
+    if (!Api.token) { positions.clear(); navigation.wallet=null; }
     var version=++navigation.version;
     navigation.observer?.disconnect();
     navigation.observer=null;
@@ -502,6 +572,7 @@
       var view = h.indexOf('c-') === 0 ? 'contract' : h.indexOf('ac-') === 0 ? 'admin' : h.indexOf('u-') === 0 ? 'person'
         : APP_VIEWS.indexOf(h) >= 0 ? h : (!h || SECTIONS.indexOf(h) >= 0) ? 'home' : 'notfound';
       shell(view);
+      restorePosition(view,h);
       setMeta(VIEW_TITLES[view], APP_DESC);
       track(view === 'home' ? 'contracts' : view === 'notfound' ? '404' : view);
       if (view === 'welcome') return renderWelcome();
@@ -731,7 +802,7 @@
         var id = b.getAttribute('data-scroll');
         var d = $('#navdrawer'); if (d) { d.hidden = true; var m = $('[data-menu]'); if (m) m.setAttribute('aria-expanded', 'false'); }
         var el = document.getElementById(id);
-        if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        if (el) el.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth', block: 'start' });
         else { S.scrollTo = id; go('#'); }
       };
     });
@@ -1182,13 +1253,16 @@
   }
 
   /* ---------------- dashboard ---------------- */
+  let dashRequest=0;
   function renderDash() {
+    const version=navigation.version,request=++dashRequest;
     skeleton();
     var u = S.me.user, rep = S.me.reputation;
     if (S.me.isAdmin) { go('#admin'); return; }
     if (u.role==='admin') { go('#settings'); return; }
     var qs = '?status=' + S.filter + '&page=' + S.page + '&per=20' + (S.q ? '&q=' + encodeURIComponent(S.q) : '');
     Promise.all([Api.call('GET', '/api/contracts?status=open&per=100'), Api.call('GET', '/api/contracts' + qs)]).then(function (res) {
+      if (navigation.version!==version || request!==dashRequest) return;
       var openL = res[0].contracts, page = res[1], shown = page.contracts, turns = [];
       openL.forEach(function (c) { nextSteps(c).forEach(function (s) { if (s.mine) turns.push({ c: c, s: s }); }); });
       function deadline(t) {
@@ -1239,14 +1313,14 @@
       if (sf) {
         var t = null, inp = $('#cq');
         sf.onsubmit = function (e) { e.preventDefault(); };
-        inp.oninput = function () { clearTimeout(t); t = setTimeout(function () { S.q = inp.value.trim(); S.page = 1; renderDash(); }, 300); };
+        inp.oninput = function () { clearTimeout(t); t = setTimeout(function () { if (!inp.isConnected) return; S.q = inp.value.trim(); S.page = 1; renderDash(); }, 300); };
         if (S.q || S.focusSearch) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); S.focusSearch = false; }
         inp.onfocus = function () { S.focusSearch = true; }; inp.onblur = function () { S.focusSearch = false; };
       }
       $$('[data-go-act]').forEach(function (a) {
         a.onclick = function () { S.pending = { act: a.getAttribute('data-go-act'), mid: a.getAttribute('data-go-mid') }; };
       });
-    }).catch(function (e) { $('#content').innerHTML = '<div class="err">' + esc(e.message) + '</div>'; });
+    }).catch(function (e) { if (navigation.version===version && request===dashRequest) pageError(e); });
   }
   function emptyState(role) {
     var ex = { milestones: [{ id: 'a', amount: 15000, status: 'paid' }, { id: 'b', amount: 30000, status: 'funded' }, { id: 'c', amount: 10000, status: 'unfunded' }].map(function (m) { return Object.assign({ title: '' }, m, { status: m.status === 'paid' ? 'released' : m.status }); }) };
@@ -1468,8 +1542,10 @@
     }});
   }
   function renderSettings() {
+    const version=navigation.version;
     skeleton();
     Promise.all([Api.call('GET', '/api/account/sessions'), Api.call('GET', '/api/account/prefs'), Api.call('GET', '/api/account/blocks')]).then(function (res) {
+      if(version!==navigation.version) return;
       var u = S.me.user, sessions = res[0].sessions, prefs = res[1].email, blocked = res[2].blocked;
       var PREFS = [['invite', 'Invitations and new contracts'], ['deadline', 'Deadlines and reminders'], ['dispute', 'Disputes'], ['message', 'New messages'], ['activity', 'Other contract activity']];
       function device(ua) {
@@ -1526,13 +1602,15 @@
           }
         });
       };
-    }).catch(function (e) { $('#content').innerHTML = errBox(e.message); });
+    }).catch(function (e) { if(version===navigation.version) pageError(e); });
   }
 
   /* ---------------- someone's public profile ---------------- */
   function renderPerson(id) {
+    const version=navigation.version;
     skeleton();
     Api.call('GET', '/api/users/' + id).then(function (r) {
+      if(version!==navigation.version) return;
       var p = r.user, mine = p.id === S.me.user.id, rv = p.reviews || [];
       setMeta(p.name, APP_DESC);
       $('#content').innerHTML = '<div class="crumbs"><a href="#">Contracts</a> / ' + esc(p.name) + '</div>' +
@@ -1545,14 +1623,14 @@
           : '<p class="muted">No reviews yet. Reviews appear after a contract ends.</p>');
       var rb = $('[data-rep]'); if (rb) rb.onclick = function () { reportModal({ userId: p.id }, p.name); };
       var bb = $('[data-blk]'); if (bb) bb.onclick = function () { blockToggle(p.id, p.name, p.blockedByMe).then(function () { renderPerson(id); }); };
-    }).catch(function (e) { $('#content').innerHTML = errBox(e.message); });
+    }).catch(function (e) { if(version===navigation.version) pageError(e); });
   }
 
   /* ---------------- live updates: redraw when something changes for you ---------------- */
   function softRefresh() {
     if (!Api.token || $('.overlay') || $('.drawer') || location.hash === '#new' || location.hash === '#settings') return;
     if (document.activeElement && /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName) && document.activeElement.id !== 'cq') return;
-    var y = window.scrollY; route(); setTimeout(function () { window.scrollTo(0, y); }, 50);
+    route();
   }
   var Live = {
     es: null, t: null,
