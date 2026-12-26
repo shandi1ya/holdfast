@@ -40,7 +40,7 @@ const SECRET_PATTERNS = [
   [/xkeysib-[a-f0-9]{30,}/, 'Brevo key'], [/SG\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}/, 'SendGrid key'], [/sk_live_[0-9a-zA-Z]{20,}/, 'Stripe live key'],
   [/rzp_live_[0-9a-zA-Z]{10,}/, 'Razorpay live key'], [/AKIA[0-9A-Z]{16}/, 'AWS access key'], [/-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----/, 'private key'],
   [/gh[pousr]_[A-Za-z0-9]{36,}/, 'GitHub token'], [/hooks\.slack\.com\/services\/[A-Z0-9/]+/i, 'Slack webhook'], [/discord(app)?\.com\/api\/webhooks\/\d+\/[\w-]+/, 'Discord webhook'],
-  [/^[ \t]*(SMTP_PASS|GOOGLE_CLIENT_SECRET|ANTHROPIC_API_KEY)[ \t]*=[ \t]*(?!your|<|\.\.\.|\S*xxxx)[^\s#]{8,}/m, 'filled-in secret setting']
+  [/^[ \t]*(SMTP_PASS|GOOGLE_CLIENT_SECRET|ANTHROPIC_API_KEY|REDIS_URL|MFA_KEY|OTEL_EXPORTER_OTLP_HEADERS)[ \t]*=[ \t]*(?!your|<|\.\.\.|\S*xxxx)[^\s#]{8,}/m, 'filled-in secret setting']
 ];
 function walk(dir, out) {
   fs.readdirSync(dir, { withFileTypes: true }).forEach((d) => {
@@ -91,7 +91,8 @@ else ok('HTTPS everywhere', 'Site address is https; cookies are marked Secure, b
 if (!isLocal && !settings?.hops && !(env.HTTPS_CERT_FILE && env.HTTPS_KEY_FILE)) warn('HTTPS everywhere', 'Set TRUST_PROXY=true if a proxy or host (Render, Railway, Caddy) handles HTTPS, so rate limits and redirects see the real visitor.');
 const admins = (env.ADMIN_EMAILS || '').split(',').filter((s) => s.trim());
 if (!demo && !admins.length) warn('Lock the admin page', 'ADMIN_EMAILS is empty, so nobody can use the admin console.');
-else ok('Lock the admin page', 'Admin pages need an email on ADMIN_EMAILS that has been confirmed; everyone else gets "not found".');
+else if (!demo && Buffer.from(env.MFA_KEY || '', 'base64').length !== 32) bad('Lock the admin page', 'Configure a 32-byte MFA_KEY for administrator enrollment.');
+else ok('Lock the admin page', 'Production administrators require a verified allowlisted account and MFA.');
 if (!demo && !env.SMTP_HOST) bad('Proper login', 'No email provider (SMTP_HOST): people cannot confirm their email or reset their password.');
 else ok('Proper login', 'Email confirmation, password reset, 5-try lockout, sessions that expire, and a list of signed-in devices.');
 if (yes(env.PRACTICE_MONEY, true) && !demo) warn('Payments', 'PRACTICE_MONEY is on: people can add pretend money. Keep it on until real payments are connected, and say so on the site.');

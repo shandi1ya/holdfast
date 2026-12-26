@@ -1,0 +1,31 @@
+# Optional Docker Swarm stack for the public UI. Use an immutable image digest.
+version: "3.8"
+services:
+  web:
+    image: ${WEB_IMAGE}
+    command: ["node", "server/web.js"]
+    environment:
+      PUBLIC_URL: ${PUBLIC_URL}
+      CONTACT_EMAIL: ${CONTACT_EMAIL}
+    networks: [edge]
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/readyz"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+    deploy:
+      replicas: 2
+      endpoint_mode: vip
+      update_config:
+        parallelism: 1
+        order: start-first
+        failure_action: rollback
+        monitor: 60s
+        max_failure_ratio: 0
+      rollback_config:
+        parallelism: 1
+        order: start-first
+networks:
+  edge:
+    external: true
+    name: holdfast-edge

@@ -251,7 +251,9 @@ test('11. a script in your name is stored as plain text and shown as text', () =
   const line = ui.split('\n').find((l) => /function esc\(/.test(l)).trim();
   const escFn = new Function(line + '; return esc;')();
   assert(!/<script|<img/i.test(escFn(evil)), 'the page escapes it');
-  assert(/script-src 'self'/.test(fs.readFileSync(path.join(ROOT, 'server', 'index.js'), 'utf8')), 'and the Content-Security-Policy blocks inline scripts anyway');
+  const headers = {};
+  require('../server/assets').securityHeaders({setHeader:(name,value)=>{headers[name]=value;}},true);
+  assert(/(?:^|; )script-src 'self';/.test(headers['Content-Security-Policy']), 'the effective CSP disallows inline scripts');
 });
 
 /* 12. Upload a non-photo */

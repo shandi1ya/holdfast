@@ -8,7 +8,6 @@
 
 [![CI](https://github.com/shandi1ya/holdfast/actions/workflows/ci.yml/badge.svg)](https://github.com/shandi1ya/holdfast/actions/workflows/ci.yml)
 ![Node.js 22.16+](https://img.shields.io/badge/node-%E2%89%A522.16-002FA7)
-![Dependencies: none](https://img.shields.io/badge/dependencies-0-2E7D4F)
 
 [Open the browser demo](https://holdfast-escrow.vercel.app) · [Run it locally](#run-it-locally) · [Deploy](docs/DEPLOY.md) · [API](docs/API.md) · [Security](.github/SECURITY.md)
 
@@ -107,7 +106,7 @@ holdfast/
 └── .github/     CI, issue templates, security policy, contributing guide
 ```
 
-The lockfile pins dependencies for WebAuthn, authenticator codes, PDF previews and the optional PostgreSQL practice mirror. Keep Node, the operating system, container image and any external tools patched.
+The lockfile pins dependencies for Argon2id, optional caching and tracing, WebAuthn, authenticator codes, PDF previews and the optional PostgreSQL practice mirror. Keep Node, the operating system, container image and any external tools patched.
 
 ## Deploy
 
@@ -123,3 +122,5 @@ Holdfast is a complete working product with **practice money**. Before it handle
 ## License
 
 Copyright © 2026 shandi1ya. All rights reserved. See [LICENSE](LICENSE).
+
+See the [production readiness checklist](docs/READINESS.md) for the browser demo, backend protections and optional scaling setup.

@@ -71,6 +71,7 @@
       }
       return fetch(path, {
         method: method, credentials: 'same-origin', cache: 'no-store',
+        signal: AbortSignal.timeout(path.startsWith('/api/files') ? 90000 : 30000),
         headers: Object.assign({ 'Content-Type': 'application/json', 'X-Holdfast': '1' }, this.token && this.token !== 'cookie' ? { Authorization: 'Bearer ' + this.token } : {}),
         body: body ? JSON.stringify(body) : undefined
       }).then(function (r) {
@@ -79,7 +80,9 @@
           if (r.status===428 && method==='POST' && !body?.otp) return challengeCode().then(otp=>self.call(method,path,Object.assign({},body,{otp})));
           throw apiErr(r.status, j.error);
         });
-      }, function () { throw apiErr(0, 'Can\'t reach Holdfast. Check your internet connection and try again.'); });
+      }, function (error) {
+        if (error.name==='TimeoutError') throw apiErr(0,method==='GET'?'Request timed out. Try again.':'No confirmation received. Check your latest activity before retrying.');
+        throw apiErr(0, 'Can\'t reach Holdfast. Check your internet connection and try again.'); });
     },
     // downloads: the server sends real files; the in-browser demo builds them here
     download: function (path, name, makeLocal) {
@@ -235,12 +238,31 @@
       r.readAsDataURL(file);
     });
   }
-  function uploadInput(input) {
+  // Optimize JPEG review copies only. Keep full deliveries and evidence untouched.
+  async function reviewPhoto(file) {
+    if (file.type!=='image/jpeg' || !/\.jpe?g$/i.test(file.name) || !window.createImageBitmap) return file;
+    var image;
+    try {
+      image=await createImageBitmap(file);
+      var canvas=document.createElement('canvas');
+      var ratio=Math.min(1,1920/Math.max(image.width,image.height));
+      canvas.width=Math.max(1,Math.round(image.width*ratio));
+      canvas.height=Math.max(1,Math.round(image.height*ratio));
+      canvas.getContext('2d').drawImage(image,0,0,canvas.width,canvas.height);
+      var copy=await new Promise(resolve=>canvas.toBlob(resolve,'image/webp',.9));
+      if(copy && copy.type==='image/webp' && copy.size<file.size)
+        return new File([copy],file.name.replace(/\.jpe?g$/i,'.webp'),{type:copy.type});
+    } catch { /* Keep the original preview on older browsers. */ }
+    finally { image?.close(); }
+    return file;
+  }
+  async function uploadInput(input,review) {
     var f = input && input.files && input.files[0];
     if (!f) return Promise.resolve(null);
     if (Api.flags.uploads === false) return Promise.reject(new Error('File uploads are temporarily unavailable.'));
     var max = (Api.flags.maxFileMb || 1) * 1048576;
     if (f.size > max) return Promise.reject(new Error('"' + f.name + '" is ' + (Math.round(f.size / 104857.6) / 10) + ' MB. Files can be up to ' + Api.flags.maxFileMb + ' MB.'));
+    if (review) f=await reviewPhoto(f);
     return fileToBase64(f).then(function (data) {
       return Api.call('POST', '/api/files', { name: f.name, type: f.type || 'application/octet-stream', data: data });
     }).then(function (r) { return r.file.id; });
@@ -253,14 +275,14 @@
         return modal({
           title: r.file.name,
           sub: Math.max(1, Math.round(r.file.size / 1024)) + ' KB. You have access. In the full version (npm start) this downloads.',
-          body: isImg ? '<img alt="Preview of ' + esc(r.file.name) + '" style="max-width:100%;border-radius:8px;border:1px solid var(--line)" src="data:' + esc(r.file.type) + ';base64,' + r.file.data + '">'
+          body: isImg ? '<img loading="lazy" decoding="async" alt="Preview of ' + esc(r.file.name) + '" style="max-width:100%;border-radius:8px;border:1px solid var(--line)" src="data:' + esc(r.file.type) + ';base64,' + r.file.data + '">'
             : isText ? '<pre style="white-space:pre-wrap;font-size:13px;max-height:50vh;overflow:auto">' + esc(txt.slice(0, 20000)) + '</pre>'
               : '<p>The demo previews images and text files only.</p>'
         });
       }
       var raw = '/api/files/' + encodeURIComponent(id) + '/raw';
       if (/^image\/(png|jpeg|gif|webp)$/.test(r.file.type)) {
-        return modal({ title: r.file.name, sub: Math.max(1, Math.round(r.file.size / 1024)) + ' KB', body: '<img alt="Preview of ' + esc(r.file.name) + '" style="max-width:100%;border-radius:8px;border:1px solid var(--line)" src="' + raw + '?inline=1"><p style="margin:12px 0 0"><a class="btn sm" href="' + raw + '">' + ic('file') + 'Download</a></p>' });
+        return modal({ title: r.file.name, sub: Math.max(1, Math.round(r.file.size / 1024)) + ' KB', body: '<img loading="lazy" decoding="async" alt="Preview of ' + esc(r.file.name) + '" style="max-width:100%;border-radius:8px;border:1px solid var(--line)" src="' + raw + '?inline=1"><p style="margin:12px 0 0"><a class="btn sm" href="' + raw + '">' + ic('file') + 'Download</a></p>' });
       }
       Api.download(raw);
     }).catch(function (e) { toast(e.message, true); });
@@ -419,7 +441,10 @@
   var APP_VIEWS = ['new', 'wallet', 'profile', 'settings', 'admin', 'welcome'];    // pages that need you to be logged in
   var VIEW_TITLES = { home: 'Your contracts', contract: 'Contract', person: 'Profile', 'new': 'New contract', wallet: 'Wallet', profile: 'Your profile', settings: 'Settings', admin: 'Admin', welcome: 'Welcome', notfound: 'Page not found' };
   function isAppRoute(h) { return APP_VIEWS.indexOf(h) >= 0 || /^(c|ac|u)-/.test(h); }
+  var previewObserver, adminRequest=0;
   function route() {
+    adminRequest++;
+    previewObserver?.disconnect();
     var h = location.hash.replace(/^#\/?/, '');
     if (h.indexOf('g-') === 0) return finishGoogle(h.slice(2));
     // links from emails work whether or not you're signed in
@@ -626,10 +651,26 @@
     $('[data-close]', root).focus();
     $$('.note', root).forEach(function (n) { n.onclick = function () { var c = n.getAttribute('data-c'); close(); if (c) go('#c-' + c); }; });
     $('[data-category]',root).onchange=function(){ $$('.note',root).forEach((el,i)=>{el.hidden=!!this.value && (list[i].category || 'activity')!==this.value;}); };
-    $('[data-read]',root).onclick=()=>Api.call('POST','/api/notifications/read').then(()=>{
-      list.forEach(n=>n.read=true);$$('.note',root).forEach(n=>n.classList.remove('unread'));
-      $$('.navi .count').forEach(el=>el.remove()); S.me.unread=0; close();
-    }).catch(e=>toast(e.message,true));
+    var reader=S.me, mark=$('[data-read]',root);
+    mark.disabled=!reader.unread;
+    mark.onclick=async function () {
+      var unread=$$('.note.unread',root);
+      mark.disabled=true;
+      unread.forEach(n=>n.classList.remove('unread'));
+      try {
+        await Api.call('POST','/api/notifications/read');
+        list.forEach(n=>n.read=true);
+        if(S.me===reader) {
+          $$('.navi .count').forEach(el=>el.remove());
+          reader.unread=0;
+        }
+        if(root.isConnected) close();
+      } catch(e) {
+        unread.forEach(n=>n.classList.add('unread'));
+        mark.disabled=false;
+        toast(e.message,true);
+      }
+    };
   }
 
   /* ---------------- public site: navbar, home page, auth page ---------------- */
@@ -1189,7 +1230,17 @@
   }
 
   /* ---------------- new contract ---------------- */
+  function identify(form,body) {
+    if (!window.crypto?.randomUUID) return;
+    var payload=JSON.stringify(body);
+    if (form.lastPayload!==payload) {
+      form.lastPayload=payload;
+      form.requestId=crypto.randomUUID();
+    }
+    body.requestId=form.requestId;
+  }
   function renderNew() {
+    var draft={},lookupTimer;
     if (S.me.user.role !== 'client') { go('#'); return; }
     var ms = [
       { title: 'Design', amount: 15000, dueDays: 7, revisionsAllowed: 2, checklist: 'Homepage design approved in Figma\nMobile layout included' },
@@ -1348,7 +1399,11 @@
       $$('[data-k], [data-term]').forEach(function (inp) {
         inp.addEventListener('change', function () { capture(); refresh(); });
       });
-      $('#f-email').addEventListener('input', function () { if (isEmail(this.value)) lookup(); });
+      $('#f-email').addEventListener('input', function () {
+        clearTimeout(lookupTimer);
+        $('#f-lookup').textContent='';
+        if (isEmail(this.value)) lookupTimer=setTimeout(()=>{if(this.isConnected) lookup();},300);
+      });
       $('[data-add]').disabled = ms.length >= 12;
       $('[data-add]').onclick = function () { capture(); ms.push({ title: '', amount: 10000, dueDays: 7, revisionsAllowed: 2, checklist: '' }); draw(); var last = $$('.mb'); last[last.length - 1].querySelector('input').focus(); };
       $$('[data-del]').forEach(function (b) { b.onclick = function () { capture(); ms.splice(Number(b.getAttribute('data-del')), 1); draw(); }; });
@@ -1367,6 +1422,7 @@
           title: saved.title, description: saved.desc, freelancerEmail: saved.email, terms: terms,
           milestones: ms.map(function (m) { return { title: m.title, amount: Number(m.amount), dueDays: Number(m.dueDays), revisionsAllowed: Number(m.revisionsAllowed), checklist: String(m.checklist).split('\n') }; })
         };
+        identify(draft,body);
         Api.call('POST', '/api/contracts', body).then(function (r) { if (!Api.tour) Store.del(key); toast('Invitation sent'); go('#c-' + r.contract.id); })
           .catch(function (e) { busy(createBtn, false); $('#f-err').innerHTML = errBox(e.message); });
       };
@@ -1415,14 +1471,14 @@
     var page=pages[sb.id] || 1, pdf, image, total=1;
     var canPin=['client','freelancer'].includes(c.myRole) && ['submitted','revision'].includes(m.status) && !c.pause;
     var send=(action,data)=>doAction(c,Object.assign({action,milestoneId:m.id,versionId:sb.id,page},data),'Feedback updated');
-    el.textContent='Loading review copy…';
+    el.innerHTML='<div class="skel review-loading" role="status">Loading review copy…</div>';
     try {
       var bytes;
       if (Api.mode==='local') {
         var r=await Api.call('GET','/api/files/'+sb.previewFile.id);
         bytes=Uint8Array.from(atob(r.file.data),x=>x.charCodeAt(0));
       } else {
-        var res=await fetch('/api/files/'+sb.previewFile.id+'/raw',{credentials:'same-origin',cache:'no-store'});
+        var res=await fetch('/api/files/'+sb.previewFile.id+'/raw',{credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(90000)});
         if(!res.ok) throw Error('Unavailable');
         bytes=new Uint8Array(await res.arrayBuffer());
       }
@@ -1785,9 +1841,22 @@
     if(c.pause) $$('[data-a]').forEach(b=>b.disabled=true);
     var currentTab=$('.workspace [aria-current]');
     if(currentTab && currentTab.parentElement.scrollWidth>currentTab.parentElement.clientWidth) currentTab.parentElement.scrollLeft=Math.max(0,currentTab.offsetLeft-currentTab.parentElement.offsetLeft-48);
+    previewObserver?.disconnect();
+    previewObserver=null;
+    if(S.tab[c.id]==='files' && window.IntersectionObserver) {
+      previewObserver=new IntersectionObserver((entries,observer)=>entries.forEach(entry=>{
+        if(!entry.isIntersecting || !entry.target.isConnected) return;
+        observer.unobserve(entry.target);
+        entry.target.loadPreview();
+      }),{rootMargin:'240px'});
+    }
     if(S.tab[c.id]==='files') c.milestones.forEach(m=>m.submissions.forEach(sb=>{
       var el=$('[data-version="'+sb.id+'"]');
-      if(el) reviewPreview(el,c,m,sb);
+      if(!el) return;
+      if(!previewObserver) return reviewPreview(el,c,m,sb);
+      el.innerHTML='<div class="skel review-loading" role="status"><span class="sr">Review copy</span></div>';
+      el.loadPreview=()=>reviewPreview(el,c,m,sb);
+      previewObserver.observe(el);
     }));
     $$('[data-toggle]').forEach(function (b) {
       b.onclick = function () { var id = b.getAttribute('data-toggle'); S.open[c.id][id] = !S.open[c.id][id]; var y = window.scrollY; drawContract(c); window.scrollTo(0, y); var nb = $('[data-toggle="' + id + '"]'); if (nb) nb.focus({ preventScroll: true }); };
@@ -1896,13 +1965,13 @@
         body: (c.terms.proof?'<p>Attach a shareable image, PDF or text preview and a separate final file or HTTPS link.</p>':'')+'<label>Confirm each "done when" item</label>' + m.checklist.map(function (it, i) { return '<label class="check"><input type="checkbox" name="ck" value="' + i + '">' + esc(it.text) + '</label>'; }).join('') +
           (m.revisionNotes.length ? '<div class="banner-line vault" style="margin-top:10px">' + ic('pulse') + '<span>Changes requested: "' + esc(m.revisionNotes[m.revisionNotes.length - 1].note) + '"</span></div>' : '') +
           '<div class="field" style="margin-top:14px"><label for="s-note">What are you delivering?</label><textarea id="s-note" name="note" placeholder="What\'s included and how to review it"></textarea></div>' +
-          '<div class="field"><label for="s-prev">Preview <span class="help">(the client sees this now: screenshots, a watermarked draft)</span></label><input id="s-prev" type="file" name="preview"></div>' +
+          '<div class="field"><label for="s-prev">Preview <span class="help">(the client sees this now: screenshots, a watermarked draft. JPEG previews may be resized and saved as WebP.)</span></label><input id="s-prev" type="file" name="preview"></div>' +
           '<div class="field"><label for="s-full">Full files <span class="help">(locked until you\'re paid)</span></label><input id="s-full" type="file" name="full"></div>' +
           '<div class="field"><label for="s-link">Link <span class="help">(optional, also locked until you\'re paid)</span></label><input id="s-link" name="link" placeholder="https://"></div>' +
           '<p class="tiny muted">' + (Api.flags.uploads === false ? 'Uploads temporarily disabled' : 'Files up to ' + Api.flags.maxFileMb + ' MB' + (Api.mode === 'local' ? ' in this browser demo' : ': images, PDFs, ZIP, Office files, text or MP4')) + '.</p>',
         onConfirm: function (f) {
           var checked = $$('input[name=ck]:checked', f).map(function (x) { return Number(x.value); }), ids = {};
-          return uploadInput(f.preview).then(function (id) { ids.p = id; return uploadInput(f.full); }).then(function (id) {
+          return uploadInput(f.preview,true).then(function (id) { ids.p = id; return uploadInput(f.full); }).then(function (id) {
             return doAction(c, { action: 'submit', milestoneId: m.id, checked: checked, note: f.note.value, link: f.link.value, previewFileId: ids.p, fullFileId: id }, 'Work submitted. The review clock has started.');
           });
         }
@@ -2098,7 +2167,11 @@
       if ($('#topup')) $('#topup').onsubmit = function (e) {
         e.preventDefault();
         var amt = Number(e.target.amount.value);
-        Api.call('POST', '/api/wallet/topup', { amount: amt }).then(function () { toast('Added ' + rs(amt)); route(); }).catch(function (er) { toast(er.message, true); });
+        var form=e.target, btn=$('button',form), body={amount:amt};
+        if (btn.disabled) return;
+        identify(form,body);
+        busy(btn,true);
+        Api.call('POST', '/api/wallet/topup', body).then(function () { toast('Added ' + rs(amt)); route(); }).catch(function (er) { busy(btn,false); toast(er.message, true); });
       };
     }).catch(function (e) { $('#content').innerHTML = '<div class="err">' + esc(e.message) + '</div>'; });
   }
@@ -2352,11 +2425,14 @@
   }
 
   /* ---------------- admin console ---------------- */
-  function renderAdmin() {
+  function renderAdmin(searching) {
     if (!S.me.isAdmin) { go('#'); return; }
-    skeleton();
-    var tab = S.adminTab || 'reports';
-    Promise.all([Api.call('GET', '/api/admin/stats'), Api.call('GET', tab === 'users' ? '/api/admin/users' + (S.adminQ ? '?q=' + encodeURIComponent(S.adminQ) : '') : '/api/admin/' + tab)]).then(function (res) {
+    if (!searching) skeleton();
+    var tab = S.adminTab || 'reports', request=++adminRequest;
+    var query='?page='+(S.adminPage||1)+(tab==='users'?'&q='+encodeURIComponent(S.adminQ||''):'');
+    Promise.all([Api.call('GET', '/api/admin/stats'), Api.call('GET','/api/admin/'+tab+query)]).then(function (res) {
+      if (request!==adminRequest) return;
+      var focus=searching && document.activeElement===$('#aqi');
       var st = res[0], d = res[1], body = '';
       if (tab === 'reports') body = d.reports.length ? d.reports.map(function (x) {
         return '<div class="arow"><div><b>' + esc(x.reason.replace(/-/g, ' ')) + '</b> <span class="chip ' + (x.status === 'open' ? 'signal' : 'paid') + '">' + x.status + '</span><div class="small">' + esc(x.details || 'No details') + '</div>' +
@@ -2370,6 +2446,7 @@
             '<div class="tiny muted">' + esc(x.email) + ', joined ' + fmtDay(x.createdAt) + (x.frozen ? '. Reason: ' + esc(x.frozen.reason) : '') + '</div></div><div class="row" style="gap:6px"><a class="btn sm quiet" href="#u-' + x.id + '">Profile</a>' +
             (x.id === S.me.user.id ? '' : x.frozen ? '<button class="btn sm" data-unfreeze="' + x.id + '">Lift suspension</button>' : '<button class="btn sm quiet" data-freeze="' + x.id + '" data-name="' + esc(x.name) + '">Suspend</button>') + '</div></div>';
         }).join('');
+      if(tab==='users' && !d.users.length) body+='<p class="muted" role="status">No matching people. Try a shorter name or email.</p>';
       if (tab === 'visits') {
         var most = Math.max.apply(null, d.days.map(function (x) { return x.total; }).concat([1]));
         var total30 = d.days.reduce(function (n, x) { return n + x.total; }, 0);
@@ -2385,10 +2462,21 @@
           '<div class="small">"' + esc(x.reason) + '"</div><div class="tiny muted">' + esc(x.client) + ' and ' + esc(x.freelancer) + ', opened ' + fmtDate(x.openedAt) + (x.stage === 'jury' ? ', jury: ' + esc(x.jurors.join(', ') || 'waiting for arbitrators') + ', ' + x.votes + ' votes' : '') + (x.outcome ? ', settled at ' + x.outcome.freelancerPct + '% to the freelancer' : '') + '</div></div>' +
           '<a class="btn sm quiet" href="#ac-' + x.contractId + '">Open</a></div>';
       }).join('') : '<p class="muted">No disputes.</p>';
-      $('#content').innerHTML = '<h1>Admin</h1><div class="summary">' + [['People', st.users], ['Contracts running', st.activeContracts], ['In escrow', rs(st.escrowHeld)], ['Open disputes', st.openDisputes], ['Open reports', st.openReports], ['Suspended', st.frozen], ['Visits, last 7 days', st.visits7 || 0]].map(function (x) { return '<div><div class="k">' + x[0] + '</div><div class="v">' + x[1] + '</div></div>'; }).join('') + '</div>' +
+      if (d.pages>1) body+='<div class="pager"><button class="btn sm" data-apage="'+(d.page-1)+'" '+(d.page<=1?'disabled':'')+'>Previous</button><span>Page '+d.page+' of '+d.pages+'</span><button class="btn sm" data-apage="'+(d.page+1)+'" '+(d.page>=d.pages?'disabled':'')+'>Next</button></div>';
+      $('#content').innerHTML = '<h1>Admin</h1><div class="summary">' + [['People', st.users], ['Contracts running', st.activeContracts], ['In escrow', rs(st.escrowHeld)], ['Open disputes', st.openDisputes], ['Open reports', st.openReports], ['Suspended', st.frozen], ['Visits, last 7 days', st.visits7 || 0]].concat(st.latency ? [['API p95',st.latency.p95Ms==null?'—':st.latency.p95Ms+' ms']] : []).map(function (x) { return '<div><div class="k">' + x[0] + '</div><div class="v">' + x[1] + '</div></div>'; }).join('') + '</div>' +
         '<div class="panel" style="margin-top:24px"><div class="tabs" role="tablist">' + [['reports', 'Reports'], ['disputes', 'Disputes'], ['users', 'People'], ['visits', 'Visits']].map(function (t) { return '<button role="tab" aria-selected="' + (t[0] === tab) + '" class="' + (t[0] === tab ? 'on' : '') + '" data-atab="' + t[0] + '">' + t[1] + '</button>'; }).join('') + '</div>' + body + '</div>';
-      $$('[data-atab]').forEach(function (b) { b.onclick = function () { S.adminTab = b.getAttribute('data-atab'); renderAdmin(); }; });
-      var aq = $('#aq'); if (aq) aq.onsubmit = function (e) { e.preventDefault(); S.adminQ = aq.q.value.trim(); renderAdmin(); };
+      $$('[data-atab]').forEach(function (b) { b.onclick = function () { S.adminPage=1; S.adminTab = b.getAttribute('data-atab'); renderAdmin(); }; });
+      $$('[data-apage]').forEach(b=>b.onclick=()=>{S.adminPage=Number(b.dataset.apage);renderAdmin();});
+      var aq=$('#aq'), timer;
+      if(aq) {
+        if(focus) aq.q.focus({preventScroll:true});
+        function search() {
+          if(!aq.isConnected) return;
+          S.adminPage=1; S.adminQ=aq.q.value; renderAdmin(true);
+        }
+        aq.q.oninput=()=>{adminRequest++; clearTimeout(timer);timer=setTimeout(search,300);};
+        aq.onsubmit=e=>{e.preventDefault();clearTimeout(timer);search();};
+      }
       $$('[data-resolve]').forEach(function (b) {
         b.onclick = function () { modal({ title: 'Resolve this report', confirm: 'Mark resolved', body: '<div class="field"><label for="rs-n">What did you do? <span class="help">(the reporter is told)</span></label><textarea id="rs-n" name="note"></textarea></div>', onConfirm: function (f) { return Api.call('POST', '/api/admin/reports/' + b.getAttribute('data-resolve') + '/resolve', { note: f.note.value }).then(function () { renderAdmin(); return 'Report resolved'; }); } }); };
       });
@@ -2396,7 +2484,7 @@
         b.onclick = function () { modal({ title: 'Suspend ' + b.getAttribute('data-name') + '?', confirm: 'Suspend', danger: true, sub: 'They\'re signed out and can\'t log in. Their contracts keep their money in escrow.', body: '<div class="field"><label for="fz-r">Reason <span class="help">(they\'ll see it)</span></label><input id="fz-r" name="reason"></div>', onConfirm: function (f) { return Api.call('POST', '/api/admin/users/' + b.getAttribute('data-freeze') + '/freeze', { reason: f.reason.value }).then(function () { renderAdmin(); return 'Account suspended'; }); } }); };
       });
       $$('[data-unfreeze]').forEach(function (b) { b.onclick = function () { Api.call('POST', '/api/admin/users/' + b.getAttribute('data-unfreeze') + '/unfreeze').then(function () { toast('Suspension lifted'); renderAdmin(); }).catch(function (e) { toast(e.message, true); }); }; });
-    }).catch(function (e) { $('#content').innerHTML = errBox(e.message); });
+    }).catch(function (e) { if(request!==adminRequest) return; $('#content').innerHTML = errBox(e.message); });
   }
 
   /* ---------------- live updates: redraw when something changes for you ---------------- */

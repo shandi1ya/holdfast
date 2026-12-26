@@ -219,6 +219,13 @@ check('visit counts: anonymous, known page names only, totals for admins only', 
   assert.deepStrictEqual(v.days[0].pages, { home: 2, other: 2 }, 'unknown page names are counted as "other"');
   const st = await (await fetch(S.base + '/api/admin/stats', { headers: { Cookie: cookieOf(admin.r) } })).json();
   assert.strictEqual(st.visits7, 4);
+  assert(st.latency.samples>0 && Number.isFinite(st.latency.p95Ms));
+  const people=await (await fetch(S.base+'/api/admin/users?page=2&per=2',{headers:{Cookie:cookieOf(admin.r)}})).json();
+  assert(people.page===2 && people.pages>=3 && people.users.length===2);
+  const privatePage=await fetch(S.base+'/api/admin/stats',{headers:{'Accept-Encoding':'br'}});
+  assert.equal(privatePage.status,401);
+  assert.equal(privatePage.headers.get('content-encoding'),null);
+  assert.equal((await privatePage.json()).latency,undefined);
   const client = await post(S.base, '/api/login', { email: 'client@demo.in', password: 'demo123' });
   assert.strictEqual((await fetch(S.base + '/api/admin/visits', { headers: { Cookie: cookieOf(client.r) } })).status, 404);
 });
@@ -435,6 +442,11 @@ check('production mode: no demo accounts, no demo tools, emails go out by SMTP',
     assert.strictEqual(r.status, 400, 'common passwords refused');
     const reg = await post(S.base, '/api/register', { name: 'Dev Patel', email: 'dev@holdfast.test', password: 'tangerine-kayak-9', role: 'client' });
     assert.strictEqual(reg.r.status, 200);
+    const db=new (require('node:sqlite').DatabaseSync)(path.join(S.dir,'holdfast.db'),{readOnly:true});
+    const account=JSON.parse(db.prepare("SELECT json FROM docs WHERE col='users'").get().json);
+    db.close();
+    assert(account.pass.startsWith('$argon2id$v=19$'));
+    assert.equal((await post(S.base,'/api/login',{email:account.email,password:'tangerine-kayak-9'})).r.status,200);
     const ck = cookieOf(reg.r);
     assert.strictEqual((await fetch(S.base + '/api/dev/mailbox', { headers: { Cookie: ck } })).status, 404);
     assert.strictEqual((await post(S.base, '/api/clock/advance', { days: 1 }, H(S.base, { Cookie: ck }))).r.status, 404);

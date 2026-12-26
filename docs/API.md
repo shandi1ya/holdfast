@@ -98,3 +98,10 @@ Actions: `accept` (`agree: true` required), `decline`, `fund`, `submit` (`milest
 - `pin` accepts `milestoneId, versionId, page, x, y, text`. Use a one-based page and normalized coordinates. `resolvePin` takes both IDs plus `pinId, resolved`. The action `appeal` takes `milestoneId, reason` during the 48-hour decision window.
 - With an authenticator enabled, include `otp` in a login. Sensitive writes return 428 for a missing code. Retry once with a fresh code. Authenticator setup uses POST `/account/setup-mfa` and `/account/confirm-mfa` with the password and, on confirmation, the returned ID and a code. Recovery codes are displayed once.
 - Use POST `/auth/key/register` with password and any required OTP, then `/auth/key/save` with the challenge ID and WebAuthn response. Sign-in uses `/auth/key/login` and `/auth/key/verify` with the ID, response and any required OTP. Challenges expire in two minutes.
+
+## Pagination, retries and timing
+
+- Admin people, reports and disputes accept `page` and `per`. Pages start at 1. The default page size is 50 with a maximum of 100. Each response includes `page`, `pages` and `total` alongside the existing array.
+- The Node backend adds `latency` to authorized `GET /admin/stats` responses. `samples` counts up to 1,024 recent requests and `p95Ms` is null until the first observation.
+- Include a fresh UUID in `requestId` for each new contract, practice top-up or contract action. Reuse it with the same JSON fields and ordering on a retry. Replays return current state with `replay: true`. Changed details return 409. Supply a fresh authenticator code if required.
+- Contract action receipts are scoped to the contract and actor. Creation and top-up receipts cover the last 100 of these keyed requests per account. A new form or reload may generate a new key. Check current state before resubmitting an uncertain result. No payment provider is connected.
