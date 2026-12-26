@@ -36,7 +36,7 @@
     "@opentelemetry/exporter-trace-otlp-http": "0.219.0",
     "@opentelemetry/sdk-trace-node": "2.12.2",
     "@redis/client": "5.12.5",
-    "@simplewebauthn/server": "13.3.3",
+    "@simplewebauthn/server": "14.2.1",
     "otpauth": "9.6.0",
     "pdfjs-dist": "5.4.624",
     "pg": "8.23.1"
