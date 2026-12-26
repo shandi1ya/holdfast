@@ -38,7 +38,7 @@
     "@redis/client": "5.12.5",
     "@simplewebauthn/server": "13.3.3",
     "otpauth": "9.6.0",
-    "pdfjs-dist": "5.4.624",
+    "pdfjs-dist": "6.5.438",
     "pg": "8.23.1"
   }
 }
