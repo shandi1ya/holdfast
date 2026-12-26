@@ -25,6 +25,7 @@ function open(dataDir, emptyStore, log) {
   const db = new sqlite.DatabaseSync(dbFile);
   db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON;');
   db.exec('CREATE TABLE IF NOT EXISTS docs (col TEXT NOT NULL, id TEXT NOT NULL, ord INTEGER NOT NULL DEFAULT 0, json TEXT NOT NULL, PRIMARY KEY (col, id))');
+  db.exec('CREATE INDEX IF NOT EXISTS docs_collection_order ON docs(col,ord)');
   db.exec('CREATE TABLE IF NOT EXISTS schema_info (key TEXT PRIMARY KEY, value TEXT)');
   db.prepare('INSERT OR IGNORE INTO schema_info (key, value) VALUES (?, ?)').run('schema', '1');
 

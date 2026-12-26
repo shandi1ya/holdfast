@@ -83,7 +83,7 @@ On Windows or macOS without a terminal, double-click `start-windows.bat` or `sta
 ## Tests and security check
 
 ```bash
-npm test            # 9 suites including Google, recovery and API checks
+npm test            # 11 suites including Google, recovery and API checks
 npm run security    # the security checklist plus every test
 npm run security -- --live https://your-address   # check a deployed site from outside
 ```
@@ -94,12 +94,12 @@ GitHub Actions runs both on main pushes and pull requests.
 
 ```
 holdfast/
-├── public/      frontend: index.html, ui.js, styles.css, and core.js (the rules engine,
+├── public/      frontend: pages/, index.html, ui.js, styles.css, and core.js (the rules engine,
 │                shared by the server and the in-browser demo); privacy, terms and
 │                page-not-found pages; icons, robots.txt and sitemap
 ├── server/      backend: index.js (HTTP server and API), database, Google sign-in,
 │                email, files, PDFs, logs, AI summary
-├── tests/       nine test suites, including attack tests
+├── tests/       eleven test suites, including attack tests
 ├── scripts/     security check, the static-demo build, and double-click launchers
 ├── deploy/      Render Blueprint and Dockerfile
 ├── docs/        setup, deployment, API reference, design notes, screenshots

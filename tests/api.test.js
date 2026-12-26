@@ -81,6 +81,28 @@ check('health check', async ({ base }) => {
   const h = await (await fetch(base + '/api/health')).json();
   assert.strictEqual(h.demo, true); assert(h.maxFileMb > 0);
 });
+check('health probes, feature flags and private error grouping', async () => {
+  const s=await startServer({BROWSER_DIAGNOSTICS:'true',REVIEW_WEBP:'false'});
+  try {
+    const base=s.base;
+    for (const endpoint of ['livez','readyz']) assert.equal((await fetch(base+'/api/'+endpoint)).status,200);
+    const info=await (await fetch(base+'/api/health')).json();
+    assert.deepEqual(info.features,{browserDiagnostics:true,reviewWebp:false});
+    const endpoint='/api/client-errors', report={kind:'script',area:'new',url:'private-query-do-not-log'};
+    assert.equal((await post(base,endpoint,report)).r.status,401);
+    const login=async name=>H(base,{Cookie:cookieOf((await post(base,'/api/login',{email:name+'@demo.in',password:'demo123'})).r)});
+    const user=await login('client'), admin=await login('admin');
+    assert.equal((await post(base,endpoint,{kind:'script',area:'unknown'},user)).r.status,400);
+    assert.equal((await post(base,endpoint,report,user)).r.status,202);
+    assert.equal((await post(base,endpoint,report,user)).r.status,202);
+    const stats=await (await fetch(base+'/api/admin/stats',{headers:admin})).json();
+    assert(stats.errors.some(e=>e.source==='browser' && e.area==='new' && e.count===2));
+    assert(!JSON.stringify(stats).includes(report.url));
+    assert(!fs.readFileSync(path.join(s.dir,'logs/holdfast.log'),'utf8').includes(report.url));
+    assert.equal((await fetch(base+'/api/admin/stats',{headers:user})).status,404);
+  } finally { await s.stop(); }
+});
+
 check('CSRF: changes need the X-Holdfast header and our own origin', async ({ base }) => {
   let { r } = await post(base, '/api/login', { email: 'client@demo.in', password: 'demo123' }, { 'Content-Type': 'application/json' });
   assert.strictEqual(r.status, 403);
@@ -293,6 +315,8 @@ check('failed writes return 503 without issuing a session or reporting readiness
     assert.strictEqual(r.status, 503);
     assert.strictEqual(r.headers.get('set-cookie'), null);
     assert.strictEqual((await fetch(S.base + '/api/healthz')).status, 503);
+    assert.equal((await fetch(S.base+'/api/readyz')).status,503);
+    assert.equal((await fetch(S.base+'/api/livez')).status,200);
   } finally { await S.stop(); }
 });
 

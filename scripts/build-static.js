@@ -30,12 +30,13 @@ if (OUT === ROOT || OUT === SRC || SRC.startsWith(OUT + path.sep)) {
   process.exit(1);
 }
 
+const staging = env.VERCEL_ENV === 'preview' || env.HOLDFAST_STAGING === 'true';
 const siteUrl = env.SITE_URL
   || (env.VERCEL_PROJECT_PRODUCTION_URL ? 'https://' + env.VERCEL_PROJECT_PRODUCTION_URL : '')
   || (env.VERCEL_URL ? 'https://' + env.VERCEL_URL : '');
-const analytics = env.ANALYTICS !== undefined ? env.ANALYTICS : (env.VERCEL ? 'vercel' : 'off');
-const googleClientId = (env.GOOGLE_CLIENT_ID || env.NEXT_PUBLIC_GOOGLE_CLIENT_ID || env.VITE_GOOGLE_CLIENT_ID || '').trim();
-if ((googleClientId || env.REQUIRE_GOOGLE === 'true') && !site.validGoogleId(googleClientId)) {
+const analytics = staging ? 'off' : env.ANALYTICS !== undefined ? env.ANALYTICS : (env.VERCEL ? 'vercel' : 'off');
+const googleClientId = staging ? '' : (env.GOOGLE_CLIENT_ID || env.NEXT_PUBLIC_GOOGLE_CLIENT_ID || env.VITE_GOOGLE_CLIENT_ID || '').trim();
+if (!staging && (googleClientId || env.REQUIRE_GOOGLE === 'true') && !site.validGoogleId(googleClientId)) {
   throw new Error('Set GOOGLE_CLIENT_ID to the public Google Web client ID for this origin and redeploy.');
 }
 const vars = site.siteVars({ siteUrl, analytics, contactEmail: env.CONTACT_EMAIL, googleClientId, mode: 'static' });
@@ -54,6 +55,33 @@ let filled = 0;
     if (after !== before) { fs.writeFileSync(p, after); filled++; }
   }
 })(OUT);
+
+// Only content-addressed public modules receive a long-lived CDN cache policy.
+const {createHash}=require('node:crypto');
+const chunks=path.join(OUT,'chunks');
+fs.mkdirSync(chunks);
+const entry=path.join(OUT,'ui.js');
+let ui=fs.readFileSync(entry,'utf8');
+for (const name of fs.readdirSync(path.join(OUT,'pages'))) {
+  if(!name.endsWith('.mjs')) continue;
+  const file=path.join(OUT,'pages',name);
+  const hash=createHash('sha256').update(fs.readFileSync(file)).digest('hex').slice(0,20);
+  const version=hash+'-'+name;
+  const specifier='./pages/'+name;
+  if(!ui.includes(specifier)) throw Error('Missing page loader for '+name);
+  ui=ui.replaceAll(specifier,'./chunks/'+version);
+  fs.renameSync(file,path.join(chunks,version));
+}
+fs.writeFileSync(entry,ui);
+const webp=!/^(0|off|no|false)$/i.test(env.REVIEW_WEBP || '');
+for (const filename of fs.readdirSync(OUT).filter(n=>n.endsWith('.html'))) {
+  const file=path.join(OUT,filename);
+  const metadata=(staging?'<meta name="hf-stage" content="preview"><meta name="robots" content="noindex,nofollow">':'')+
+    (!webp?'<meta name="hf-webp" content="off">':'');
+  if(metadata) fs.writeFileSync(file,fs.readFileSync(file,'utf8').replace('</head>',metadata+'\n</head>'));
+}
+if(staging) fs.writeFileSync(path.join(OUT,'robots.txt'),'User-agent: *\nDisallow: /\n');
+fs.writeFileSync(path.join(OUT,'healthz.json'),JSON.stringify({app:'holdfast',ok:true,mode:staging?'preview':'demo'}));
 
 console.log('Built the static demo in ' + path.relative(ROOT, OUT) + ' (' + filled + ' pages filled in).');
 console.log('  Site address:  ' + (vars.SITE_URL || 'not set'));

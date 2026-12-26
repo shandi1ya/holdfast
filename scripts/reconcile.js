@@ -50,12 +50,16 @@ function snapshot(file) {
 async function mirror(client,rows) {
   await client.query('BEGIN');
   try {
-    await client.query('CREATE TABLE IF NOT EXISTS holdfast_practice_postings (tx text NOT NULL, leg smallint CHECK (leg IN (0,1)), account text NOT NULL, amount bigint NOT NULL, at_ms bigint NOT NULL, PRIMARY KEY(tx,leg))');
-    await client.query('LOCK TABLE holdfast_practice_postings IN EXCLUSIVE MODE');
+    const guard = await client.query(`
+      SELECT row_security_active(oid) AND relowner <> current_user::regrole AS active
+      FROM pg_catalog.pg_class WHERE oid='public.holdfast_practice_postings'::regclass`);
+    assert.equal(guard.rows[0]?.active,true,'Use a restricted role and enable mirror row security');
+    // Serialize imports without granting UPDATE or DELETE to the writer.
+    await client.query('SELECT pg_advisory_xact_lock(120081,1)');
     for (const row of rows) {
-      await client.query('INSERT INTO holdfast_practice_postings (tx,leg,account,amount,at_ms) VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING',row);
+      await client.query('INSERT INTO public.holdfast_practice_postings (tx,leg,account,amount,at_ms) VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING',row);
     }
-    const result = await client.query('SELECT tx,leg,account,amount,at_ms FROM holdfast_practice_postings');
+    const result = await client.query('SELECT tx,leg,account,amount,at_ms FROM public.holdfast_practice_postings');
     assert.equal(result.rows.length,rows.length,'Mirror size mismatch');
     const expected = new Map(rows.map(([id,i,a,n,t])=>[id+':'+i,[a,String(n),String(t)]]));
     for(const r of result.rows) assert.deepEqual(expected.get(r.tx+':'+r.leg),[r.account,String(r.amount),String(r.at_ms)],'Mirror content mismatch');
@@ -71,10 +75,18 @@ async function main() {
   if(!connectionString) throw Error('Set PRACTICE_MIRROR_URL for a dedicated PostgreSQL database');
   const target=new URL(connectionString);
   if(target.search || !['postgres:','postgresql:'].includes(target.protocol)) throw Error('Use a PostgreSQL URL without query options');
-  const client=new (require('pg').Client)({connectionString,ssl:{rejectUnauthorized:true},connectionTimeoutMillis:10000});
-  await client.connect();
-  try { await mirror(client,rows); console.log('Verified PostgreSQL practice mirror.'); }
-  finally { await client.end(); }
+  const pool=new (require('pg').Pool)({
+    connectionString,ssl:{rejectUnauthorized:true},max:2,
+    connectionTimeoutMillis:10000,idleTimeoutMillis:10000,statement_timeout:30000
+  });
+  try { await importMirror(pool,rows); console.log('Verified PostgreSQL practice mirror.'); }
+  finally { await pool.end(); }
+}
+async function importMirror(pool,rows) {
+  const client=await pool.connect();
+  try { await mirror(client,rows); }
+  catch(e) { client.release(true); throw e; }
+  client.release();
 }
 if(require.main===module) main().catch(e=>{console.error('Reconciliation failed',e.code || e.name);process.exitCode=1;});
-module.exports={reconcile,mirror,snapshot};
+module.exports={reconcile,mirror,snapshot,importMirror};
