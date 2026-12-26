@@ -32,8 +32,8 @@
   "license": "UNLICENSED",
   "dependencies": {
     "@node-rs/argon2": "2.2.2",
-    "@opentelemetry/api": "1.9.1",
-    "@opentelemetry/exporter-trace-otlp-http": "0.219.0",
+    "@opentelemetry/api": "1.10.0",
+    "@opentelemetry/exporter-trace-otlp-http": "0.303.0",
     "@opentelemetry/sdk-trace-node": "2.12.2",
     "@redis/client": "5.12.5",
     "@simplewebauthn/server": "13.3.3",
