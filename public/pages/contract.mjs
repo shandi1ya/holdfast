@@ -1,9 +1,9 @@
-export function mount({skeleton,Api,$,ic,esc,S,loadMe,shell,modal,toast,rs,setMeta,APP_DESC,nextSteps,cchip,strip,moneyKey,fmtDay,first,initials,trust,DAY,ring,left,fmtDate,seg,safeUrl,$$,navigation,current,openFile,busy,uploadInput,moves,go,find,canChange,starsHtml,blockToggle,reportModal,splitBar}, ...args) {
+export function mount({pageError,skeleton,Api,$,ic,esc,S,loadMe,shell,modal,toast,rs,setMeta,APP_DESC,nextSteps,cchip,strip,moneyKey,fmtDay,first,initials,trust,DAY,ring,left,fmtDate,seg,safeUrl,$$,navigation,current,openFile,busy,uploadInput,moves,go,find,canChange,starsHtml,blockToggle,reportModal,splitBar}, ...args) {
   /* ---------------- contract page ---------------- */
   function renderContract(id, asAdmin) {
     skeleton();
     Api.call('GET', asAdmin ? '/api/admin/contracts/' + id : '/api/contracts/' + id).then(function (r) { if(current()) drawContract(r.contract); })
-      .catch(function (e) { if(!current()) return; $('#content').innerHTML = '<div class="crumbs"><a href="#">Contracts</a></div><div class="err">' + ic('alert') + '<span>' + esc(e.message) + '</span></div>'; });
+      .catch(function (e) { if(!current()) return; pageError(e); });
   }
   function doAction(c, body, msg) {
     if (window.crypto?.randomUUID) body.requestId=crypto.randomUUID();
@@ -156,7 +156,7 @@ export function mount({skeleton,Api,$,ic,esc,S,loadMe,shell,modal,toast,rs,setMe
     S.open[c.id][id] = true;
     var el = $('#ms-' + id);
     if (el && !el.classList.contains('open')) { drawContract(c); el = $('#ms-' + id); }
-    if (el) { el.scrollIntoView({ behavior: 'smooth', block: 'start' }); var h = $('.ms-head', el); if (h) h.focus({ preventScroll: true }); }
+    if (el) { el.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth', block: 'start' }); var h = $('.ms-head', el); if (h) h.focus({ preventScroll: true }); }
   }
 
   function latestAgreements(c) {

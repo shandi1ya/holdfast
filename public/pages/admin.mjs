@@ -1,4 +1,4 @@
-export function mount({S,go,skeleton,Api,$,esc,fmtDate,ic,fmtDay,rs,$$,modal,toast,errBox,current}, ...args) {
+export function mount({pageError,S,go,skeleton,Api,$,esc,fmtDate,ic,fmtDay,rs,$$,modal,toast,errBox,current}, ...args) {
   /* ---------------- admin console ---------------- */
   var adminRequest=0;
   function renderAdmin(searching) {
@@ -40,8 +40,8 @@ export function mount({S,go,skeleton,Api,$,esc,fmtDate,ic,fmtDay,rs,$$,modal,toa
           '<a class="btn sm quiet" href="#ac-' + x.contractId + '">Open</a></div>';
       }).join('') : '<p class="muted">No disputes.</p>';
       if (d.pages>1) body+='<div class="pager"><button class="btn sm" data-apage="'+(d.page-1)+'" '+(d.page<=1?'disabled':'')+'>Previous</button><span>Page '+d.page+' of '+d.pages+'</span><button class="btn sm" data-apage="'+(d.page+1)+'" '+(d.page>=d.pages?'disabled':'')+'>Next</button></div>';
-      var recent=st.errors?.length ? '<details class="panel operations"><summary>Recent errors · Since restart</summary>'+
-        st.errors.map(x=>'<div class="arow"><span>'+esc(x.source==='api'?'API':'Browser')+' · '+esc(x.area)+' · '+esc(x.kind)+'</span>'+
+      var recent=st.errors?.length ? '<details class="panel operations"><summary>Recent errors</summary>'+
+        st.errors.map(x=>'<div class="arow"><span>'+esc(x.source==='mail'?'Email':x.source==='api'?'API':'Browser')+' · '+esc(x.area)+' · '+esc(x.kind)+'</span>'+
           '<span class="muted">'+x.count+' occurrences · '+fmtDate(x.lastAt)+'</span></div>').join('')+'</details>' : '';
       $('#content').innerHTML = '<h1>Admin</h1><div class="summary">' + [['People', st.users], ['Contracts running', st.activeContracts], ['In escrow', rs(st.escrowHeld)], ['Open disputes', st.openDisputes], ['Open reports', st.openReports], ['Suspended', st.frozen], ['Visits, last 7 days', st.visits7 || 0]].concat(st.latency ? [['API p95',st.latency.p95Ms==null?'—':st.latency.p95Ms+' ms']] : []).map(function (x) { return '<div><div class="k">' + x[0] + '</div><div class="v">' + x[1] + '</div></div>'; }).join('') + '</div>' +
         recent + '<div class="panel" style="margin-top:24px"><div class="tabs" role="tablist">' + [['reports', 'Reports'], ['disputes', 'Disputes'], ['users', 'People'], ['visits', 'Visits']].map(function (t) { return '<button role="tab" aria-selected="' + (t[0] === tab) + '" class="' + (t[0] === tab ? 'on' : '') + '" data-atab="' + t[0] + '">' + t[1] + '</button>'; }).join('') + '</div>' + body + '</div>';
@@ -64,7 +64,7 @@ export function mount({S,go,skeleton,Api,$,esc,fmtDate,ic,fmtDay,rs,$$,modal,toa
         b.onclick = function () { modal({ title: 'Suspend ' + b.getAttribute('data-name') + '?', confirm: 'Suspend', danger: true, sub: 'They\'re signed out and can\'t log in. Their contracts keep their money in escrow.', body: '<div class="field"><label for="fz-r">Reason <span class="help">(they\'ll see it)</span></label><input id="fz-r" name="reason"></div>', onConfirm: function (f) { return Api.call('POST', '/api/admin/users/' + b.getAttribute('data-freeze') + '/freeze', { reason: f.reason.value }).then(function () { renderAdmin(); return 'Account suspended'; }); } }); };
       });
       $$('[data-unfreeze]').forEach(function (b) { b.onclick = function () { Api.call('POST', '/api/admin/users/' + b.getAttribute('data-unfreeze') + '/unfreeze').then(function () { toast('Suspension lifted'); renderAdmin(); }).catch(function (e) { toast(e.message, true); }); }; });
-    }).catch(function (e) { if(!current() || request!==adminRequest) return; $('#content').innerHTML = errBox(e.message); });
+    }).catch(function (e) { if(!current() || request!==adminRequest) return; pageError(e); });
   }
   return renderAdmin(...args);
 }

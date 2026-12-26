@@ -75,6 +75,29 @@ check('security headers on pages and API', async ({ base }) => {
   assert.strictEqual((await fetch(base + '/../server/index.js')).status !== 200, true);
   assert.notStrictEqual((await fetch(base + '/%2e%2e/server/index.js')).status, 200);
 });
+check('credential changes renew cookies and retire the old session',async()=>{
+  const s=await startServer({});
+  try {
+    const {base}=s;
+    const old=cookieOf((await post(base,'/api/login',{email:'client@demo.in',password:'demo123'})).r);
+    assert(old);
+    const headers=H(base,{Cookie:old});
+    const bad=await post(base,'/api/contracts',{title:'Test',freelancerEmail:'freelancer@demo.in',
+      milestones:[{title:'One',amount:2.5,dueDays:2,checklist:['One']}]},headers);
+    assert.equal(bad.r.status,400);
+    assert.match(bad.j.error,/amount/);
+    const change=await post(base,'/api/account/password',{current:'demo123',password:'River-710-Silver!'},headers);
+    assert.equal(change.r.status,200);
+    const next=cookieOf(change.r);
+    assert(next && next!==old);
+    const me=Cookie=>fetch(base+'/api/me',{headers:{Cookie}});
+    const expired=await me(old);
+    assert.equal(expired.status,401);
+    assert(!expired.headers.get('set-cookie'));
+    assert.equal((await me(next)).status,200);
+  } finally { await s.stop(); }
+  assert.equal(s.child.exitCode,0);
+});
 check('health check', async ({ base }) => {
   const j = await (await fetch(base + '/api/healthz')).json();
   assert(j.ok && j.db === 'sqlite');

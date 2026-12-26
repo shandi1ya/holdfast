@@ -32,11 +32,27 @@ function createFileStore(dir, log, policy = 'auto', run = execFile) {
   const clam = ['off', 'disabled-uploads'].includes(policy) ? null : ['clamdscan', 'clamscan'].find((bin) => { try { return spawnSync(bin, ['--version'], { timeout: 3000 }).status === 0; } catch (e) { return false; } }) || null;
   if (clam) log('info', 'Virus scanning uploads with ' + clam);
   const safeId = (id) => String(id).replace(/[^a-z0-9]/gi, '');
+  function validate(base64,name,maxBytes=Infinity) {
+      if (typeof base64!=='string' || base64.length%4!==0 || !/^[a-zA-Z0-9+/]+={0,2}$/.test(base64))
+        return {ok:false,error:'Invalid file data',status:400};
+      if (Buffer.byteLength(base64,'base64')>maxBytes) return {ok:false,error:'File too large',status:413};
+      const ext = (String(name).split('.').pop() || '').toLowerCase();
+      const kind = Object.hasOwn(EXT,ext) && EXT[ext];
+      if (!kind) return { ok: false, error: 'Files of type .' + ext + ' aren\'t allowed. Use images, PDFs, ZIP, Office documents, text or MP4.' };
+      const buf = Buffer.from(base64, 'base64');
+      if (!buf.length) return { ok: false, error: 'The file is empty' };
+      if (!KINDS[kind].test(buf)) return { ok: false, error: 'The file\'s contents don\'t match its .' + ext + ' name' };
+      return {ok:true,type:OFFICE[ext] || KINDS[kind].type,buf};
+  }
   let active = 0;
   const enabled = policy !== 'disabled-uploads' && (policy !== 'required' || !!clam);
   if (!enabled) log('warn', 'New uploads disabled until a scanner is available and enabled');
   return {
     scanner: clam, enabled,
+    preflight(data,name,limit) {
+      const {ok,error,status}=validate(data,name,limit);
+      return {ok,error,status};
+    },
     async inspect(data) {
       if (!enabled || active >= 2) return false;
       if (!clam) return true;
@@ -60,15 +76,12 @@ function createFileStore(dir, log, policy = 'auto', run = execFile) {
     },
     put(id, base64, name, inspected) {
       if (!enabled || (clam && inspected !== base64)) return { ok: false, error: 'Upload scan unavailable' };
-      const ext = (String(name).split('.').pop() || '').toLowerCase();
-      const kind = EXT[ext];
-      if (!kind) return { ok: false, error: 'Files of type .' + ext + ' aren\'t allowed. Use images, PDFs, ZIP, Office documents, text or MP4.' };
-      const buf = Buffer.from(base64, 'base64');
-      if (!buf.length) return { ok: false, error: 'The file is empty' };
-      if (!KINDS[kind].test(buf)) return { ok: false, error: 'The file\'s contents don\'t match its .' + ext + ' name' };
+      const check=validate(base64,name);
+      if (!check.ok) return check;
+      const {buf,type}=check;
       const file = path.join(dir, safeId(id));
       fs.writeFileSync(file, buf, { mode: 0o600 });
-      return { ok: true, type: OFFICE[ext] || KINDS[kind].type };
+      return {ok:true,type};
     },
     path(id) { const f = path.join(dir, safeId(id)); return fs.existsSync(f) ? f : null; },
     // move files that were stored inside the old JSON database onto disk

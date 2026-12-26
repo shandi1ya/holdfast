@@ -83,7 +83,8 @@ On Windows or macOS without a terminal, double-click `start-windows.bat` or `sta
 ## Tests and security check
 
 ```bash
-npm test            # 11 suites including Google, recovery and API checks
+npm test            # 12 suites including Google, recovery and API checks
+npm run test:load   # disposable local server and eight concurrent clients
 npm run security    # the security checklist plus every test
 npm run security -- --live https://your-address   # check a deployed site from outside
 ```
@@ -99,7 +100,7 @@ holdfast/
 │                page-not-found pages; icons, robots.txt and sitemap
 ├── server/      backend: index.js (HTTP server and API), database, Google sign-in,
 │                email, files, PDFs, logs, AI summary
-├── tests/       eleven test suites, including attack tests
+├── tests/       twelve test suites, including attack tests
 ├── scripts/     security check, the static-demo build, and double-click launchers
 ├── deploy/      Render Blueprint and Dockerfile
 ├── docs/        setup, deployment, API reference, design notes, screenshots
@@ -124,3 +125,5 @@ Holdfast is a complete working product with **practice money**. Before it handle
 Copyright © 2026 shandi1ya. All rights reserved. See [LICENSE](LICENSE).
 
 See the [production readiness checklist](docs/READINESS.md) for the browser demo, backend protections and optional scaling setup.
+
+See the [resilience checklist](docs/RESILIENCE.md) for browser behavior, failure recovery, monitoring and optional scaling.

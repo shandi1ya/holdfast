@@ -72,6 +72,14 @@ async function preview() {
   assert(!html.includes('do-not-render') && !html.includes('content="vercel"'));
   assert.equal(JSON.parse(read('healthz.json')).mode,'preview');
   assert(read('robots.txt').includes('Disallow: /'));
+  const assets=fs.readdirSync(path.join(out,'assets'));
+  assert.equal(assets.length,6);
+  for (const asset of assets) {
+    const src=read('assets/'+asset);
+    assert(html.includes('/assets/'+asset));
+    assert(asset.startsWith(crypto.createHash('sha256').update(src).digest('hex').slice(0,20)+'-'));
+    if(asset.endsWith('-ui.js')) assert.equal(src.split("import('../chunks/").length,5);
+  }
   const ui=read('ui.js');
   const chunks=fs.readdirSync(path.join(out,'chunks'));
   assert.equal(chunks.length,4);

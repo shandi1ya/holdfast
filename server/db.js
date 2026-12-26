@@ -24,10 +24,17 @@ function open(dataDir, emptyStore, log) {
   const legacy = path.join(dataDir, 'db.json');
   const db = new sqlite.DatabaseSync(dbFile);
   db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON;');
-  db.exec('CREATE TABLE IF NOT EXISTS docs (col TEXT NOT NULL, id TEXT NOT NULL, ord INTEGER NOT NULL DEFAULT 0, json TEXT NOT NULL, PRIMARY KEY (col, id))');
-  db.exec('CREATE INDEX IF NOT EXISTS docs_collection_order ON docs(col,ord)');
-  db.exec('CREATE TABLE IF NOT EXISTS schema_info (key TEXT PRIMARY KEY, value TEXT)');
-  db.prepare('INSERT OR IGNORE INTO schema_info (key, value) VALUES (?, ?)').run('schema', '1');
+  try { require('./migrations').migrate(db); }
+  catch (err) { db.close(); throw err; }
+  // Dead letters deliberately exclude addresses, message bodies and login links.
+  function deadLetter(id,attempts,reason) {
+    db.prepare('INSERT OR REPLACE INTO mail_failures(id,failed_at,attempts,reason) VALUES (?,?,?,?)')
+      .run(id,Date.now(),attempts,reason);
+    db.exec('DELETE FROM mail_failures WHERE rowid IN (SELECT rowid FROM mail_failures ORDER BY rowid DESC LIMIT -1 OFFSET 500)');
+  }
+  function failedMail() {
+    return db.prepare('SELECT reason,COUNT(*) AS count,MAX(failed_at) AS lastAt FROM mail_failures GROUP BY reason').all();
+  }
 
   const cache = new Map();  // "col/id" -> json string last written
   let ord = 0;
@@ -95,7 +102,7 @@ function open(dataDir, emptyStore, log) {
   if (count === 0 && fs.existsSync(legacy)) { save(); fs.renameSync(legacy, legacy + '.imported'); }
   const probe = db.prepare("INSERT OR REPLACE INTO schema_info(key,value) VALUES ('lastProbe',?)");
   function checkWrite() { probe.run(String(Date.now())); }
-  return { checkWrite, kind: 'sqlite', file: dbFile, store, save, close() { try { db.close(); } catch (e) { /* already closed */ } } };
+  return { checkWrite, deadLetter, failedMail, kind: 'sqlite', file: dbFile, store, save, close() { try { db.close(); } catch (e) { /* already closed */ } } };
 }
 
 module.exports = { open };

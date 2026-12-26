@@ -80,24 +80,60 @@ function smtpSend(cfg, msg) {
   });
 }
 
-function createMailer(cfg, log) {
+function createMailer(cfg, log, deadLetter=()=>{}, options={}) {
   if (!cfg.host) return null;
-  const queue = [];
-  let busy = false;
+  const deliver=options.deliver || smtpSend;
+  const queue=[], pending=new Set();
+  let busy=false, stopping=false;
+  function failed(job,reason) {
+    clearTimeout(job.timer);
+    pending.delete(job);
+    // Never store the payload or an SMTP response containing the recipient.
+    try { deadLetter(job.id,job.tries,reason); }
+    catch { log('error','Could not record failed email'); }
+    log('error','Email delivery stopped',{reason});
+  }
   async function pump() {
-    if (busy) return; busy = true;
+    if (busy) return;
+    busy=true;
     while (queue.length) {
-      const job = queue.shift();
-      try { await smtpSend(cfg, job.msg); log('info', 'Email sent', { to: job.msg.to, subject: job.msg.subject }); }
-      catch (e) {
-        job.tries++;
-        if (job.tries < 3) setTimeout(() => { queue.push(job); pump(); }, job.tries * 30000);
-        else log('error', 'Email failed after 3 tries: ' + e.message, { to: job.msg.to });
+      const job=queue.shift();
+      job.tries++;
+      try {
+        await deliver(cfg,job.msg);
+        pending.delete(job);
+      } catch {
+        if (!pending.has(job)) continue;
+        if (stopping || job.tries>=3) { failed(job,stopping?'shutdown':'exhausted'); continue; }
+        const delay=(options.baseMs || 30000)*2**(job.tries-1)*(1+Math.random()/4);
+        job.timer=setTimeout(()=>{
+          job.timer=null;
+          queue.push(job);
+          pump();
+        },delay).unref();
       }
     }
-    busy = false;
+    busy=false;
   }
-  return { send(msg) { queue.push({ msg, tries: 0 }); pump(); }, pending: () => queue.length, smtpSend: (m) => smtpSend(cfg, m) };
+  return {
+    send(msg) {
+      const job={id:require('node:crypto').randomUUID(),msg,tries:0};
+      if (stopping || pending.size>=(options.capacity || 100)) return failed(job,stopping?'shutdown':'overload');
+      pending.add(job);
+      queue.push(job);
+      pump();
+    },
+    pending:()=>pending.size,
+    smtpSend:msg=>deliver(cfg,msg),
+    async close(timeout=2500) {
+      stopping=true;
+      for (const job of pending) if (job.timer) failed(job,'shutdown');
+      const until=Date.now()+timeout;
+      while (pending.size && Date.now()<until) await new Promise(resolve=>setTimeout(resolve,20));
+      queue.length=0;
+      for (const job of pending) failed(job,'shutdown');
+    }
+  };
 }
 
 module.exports = { createMailer, buildMessage, smtpSend };
