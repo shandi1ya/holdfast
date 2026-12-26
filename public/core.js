@@ -132,7 +132,8 @@
         (adminEmails.indexOf(u.email) >= 0 || (DEMO && /@demo\.in$/.test(u.email))));
     }
     var DUMMY_SALT = 's2$dummy-salt-for-timing';
-    function checkPass(u, pw) {
+    function checkPass(u, pw, ctx) {
+      if (deps.asyncPasswords) return !!(ctx.credentials && ctx.credentials.matches(u,pw));
       // unknown email: still do the slow hash, so the response time doesn't reveal which emails have accounts
       if (!u || !u.pass) { hashPassword(String(pw || ''), DUMMY_SALT); return false; }
       return safeEqual(hashPassword(String(pw || ''), u.salt), u.pass);
@@ -373,11 +374,35 @@
     }
 
     /* ---------------- reputation ---------------- */
+    // One lazy index per synchronous GET. Never share it with a later request.
+    var readIndex;
+    function related(id) {
+      if (!readIndex) return Object.values(store.contracts);
+      if (!readIndex.byUser) {
+        var byUser = readIndex.byUser = new Map();
+        Object.values(store.contracts).forEach(function (c) {
+          var ids = new Set([c.clientId,c.freelancerId]);
+          c.abandonments.forEach(a=>ids.add(a.freelancerId));
+          c.milestones.forEach(function (m) {
+            ids.add(m.deliveredBy);
+            if (m.dispute) m.dispute.votes.forEach(v=>ids.add(v.by));
+          });
+          (c.reviews || []).forEach(r=>ids.add(r.for));
+          ids.forEach(function (key) {
+            if (!key) return;
+            if (!byUser.has(key)) byUser.set(key,[]);
+            byUser.get(key).push(c);
+          });
+        });
+      }
+      return readIndex.byUser.get(id) || [];
+    }
     function reputation(userId) {
       var u = store.users[userId];
       if (!u) return null;
+      if (readIndex && readIndex.rep.has(userId)) return readIndex.rep.get(userId);
       var r = { role: u.role, completed: 0, isNew: true };
-      var list = Object.keys(store.contracts).map(function (k) { return store.contracts[k]; });
+      var list = related(userId);
       if (u.role === 'freelancer') {
         var submitted = 0, onTime = 0, lost = 0, earned = 0, abandons = 0, disputes = 0;
         list.forEach(function (c) {
@@ -431,14 +456,17 @@
         list.forEach(function (c) { c.milestones.forEach(function (m) { if (m.dispute) m.dispute.votes.forEach(function (v) { if (v.by === userId) votes++; }); }); });
         r.casesJudged = votes; r.isNew = !votes; r.score = null;
       }
+      if (readIndex) readIndex.rep.set(userId,r);
       return r;
     }
 
     function reviewsFor(id) {
+      if (readIndex && readIndex.reviews.has(id)) return readIndex.reviews.get(id);
       var out = [];
-      Object.keys(store.contracts).forEach(function (k) {
-        (store.contracts[k].reviews || []).forEach(function (r) { if (r.for === id) out.push({ stars: r.stars, text: r.text, at: r.at, byName: userName(r.by), byRole: r.byRole }); });
+      related(id).forEach(function (c) {
+        (c.reviews || []).forEach(function (r) { if (r.for === id) out.push({ stars: r.stars, text: r.text, at: r.at, byName: userName(r.by), byRole: r.byRole }); });
       });
+      if (readIndex) readIndex.reviews.set(id,out);
       return out.sort(function (a, b) { return b.at - a.at; });
     }
     function publicUser(id) {
@@ -1246,7 +1274,15 @@
         (bare.length >= 4 && COMMON_PW.indexOf(bare) >= 0 && low.replace(/[a-z]/g, '').length <= 4) || /^(qwerty|asdf|zxcv|abc)/.test(low) && low.length < 12 || low.indexOf('holdfast') >= 0;
       need(!easy, 'That password is too easy to guess. Try three or four random words.');
     }
-    function setPassword(u, pw) { u.salt = 's2$' + randomId(); u.pass = hashPassword(pw, u.salt); }
+    function setPassword(u, pw, ctx) {
+      if (deps.asyncPasswords) {
+        var digest = ctx.credentials && ctx.credentials.hashFor(pw);
+        need(digest, 'Password change could not be confirmed. Retry.',409);
+        u.salt = 'argon2id'; u.pass = digest;
+      } else {
+        u.salt = 's2$' + randomId(); u.pass = hashPassword(pw,u.salt);
+      }
+    }
 
     function register(b, ctx) {
       var name = str(b.name, 80), email = str(b.email, 200).toLowerCase(), pw = String(b.password || ''), role = b.role;
@@ -1255,8 +1291,9 @@
       strongEnough(pw);
       need(['client', 'freelancer', 'arbitrator'].indexOf(role) >= 0, 'Choose a role');
       need(!findByEmail(email), 'That email is already registered. Log in instead, or reset your password.', 409);
+      if (deps.asyncPasswords) need(ctx.credentials && ctx.credentials.hashFor(pw), 'Invalid registration request');
       var u = createUser(name, email, role, {});
-      setPassword(u, pw);
+      setPassword(u, pw, ctx);
       sendVerification(u);
       return u;
     }
@@ -1324,7 +1361,7 @@
       var u = findByEmail(email);
       if (u && u.loginLock && u.loginLock.until > realNow()) fail(429, 'Too many failed attempts. Try again in ' + Math.ceil((u.loginLock.until - realNow()) / 60000) + ' minutes, or reset your password.');
       need(!(u && !u.pass && u.googleId), 'This account signs in with Google. Use "Continue with Google".', 400);
-      if (!checkPass(u, pw)) {
+      if (!checkPass(u, pw, ctx)) {
         if (u) {
           var L = u.loginLock && u.loginLock.first > realNow() - LOCK_MS ? u.loginLock : { n: 0, first: realNow() };
           L.n++; if (L.n >= LOCK_AFTER) { L.until = realNow() + LOCK_MS; L.n = 0; L.first = realNow(); }
@@ -1336,7 +1373,7 @@
       if (u.mfa) need(deps.security && deps.security.check(u,otp),'Enter a fresh authenticator code or an unused recovery code. After five failures wait ten minutes.',403);
       delete u.loginLock;
       // upgrade passwords saved with the older, weaker settings the next time their owner logs in
-      if (String(u.salt).indexOf('s2$') !== 0 && !/^demo-/.test(u.salt)) setPassword(u, String(pw));
+      if (!/^demo-/.test(u.salt) && (deps.asyncPasswords ? u.salt !== 'argon2id' : !/^s2\$/.test(u.salt))) setPassword(u, String(pw), ctx);
       return newSession(u, ctx);
     }
     function meView(u) {
@@ -1399,6 +1436,26 @@
         need(parts[0] === 'api', 'Not found', 404);
         var r = parts.slice(1);
         var M = method.toUpperCase();
+        if (M === 'GET') readIndex = {rep:new Map(),reviews:new Map()};
+        function paged(name, rows, project) {
+          var size = Math.max(1,Math.min(100,int(query.per)||50));
+          var pages = Math.max(1,Math.ceil(rows.length/size));
+          var page = Math.min(pages,Math.max(1,int(query.page)||1));
+          var items = rows.slice((page-1)*size,page*size);
+          return ok({[name]:project ? items.map(project) : items, page, pages, total:rows.length});
+        }
+        function newReceipt(scope) {
+          if (body.requestId==null) return;
+          need(typeof body.requestId==='string' && /^[a-z0-9-]{12,64}$/i.test(body.requestId),'Invalid request ID');
+          var key=sha256(JSON.stringify([scope,body.requestId]));
+          var digest=sha256(JSON.stringify(body));
+          var previous=(u.requests || []).find(x=>x.key===key);
+          if (previous) need(previous.digest===digest,'Request already used with different details',409);
+          return {previous,save:function (id) {
+            u.requests=(u.requests || []).slice(-99);
+            u.requests.push({key,digest,id});
+          }};
+        }
         var u;
         function route(m, a, b2, c2) { return M === m && r[0] === a && (b2 === undefined || r[1] === b2) && (c2 === undefined || r[2] === c2); }
 
@@ -1449,7 +1506,7 @@
           var pw = String(body.password || ''); strongEnough(pw);
           var rr = useToken('reset', body.token), ru = store.users[rr.userId];
           need(ru && !ru.deleted, 'Account not found', 404);
-          setPassword(ru, pw); ru.emailVerified = true; delete ru.loginLock;
+          setPassword(ru, pw, ctx); ru.emailVerified = true; delete ru.loginLock;
           endSessions(ru.id);
           sendMail(ru.email, 'Your Holdfast password was changed', 'Your password was just changed and you were signed out everywhere. If this wasn\'t you, reset it again and contact support.');
           return ok({ ok: true });
@@ -1474,7 +1531,7 @@
         }
         if (deps.security && M==='POST' && r[0]==='account' && ['authorize-key','remove-key','setup-mfa','confirm-mfa','remove-mfa'].includes(r[1])) {
           needVerified(u);
-          need(checkPass(u,body.password),'Confirm your current password',403);
+          need(checkPass(u,body.password,ctx),'Confirm your current password',403);
           if (r[1]==='authorize-key') return ok({ok:true});
           if (r[1]==='remove-key') {delete u.passkey; securityNotice(u,'Passkey removed');}
           else if (r[1]==='remove-mfa') {
@@ -1510,8 +1567,8 @@
         }
         if (route('POST', 'account', 'password')) {
           var np = String(body.password || ''); strongEnough(np);
-          if (u.pass) need(checkPass(u, body.current), 'Your current password is wrong', 400);
-          setPassword(u, np);
+          if (u.pass) need(checkPass(u, body.current, ctx), 'Your current password is wrong', 400);
+          setPassword(u, np, ctx);
           endSessions(u.id, u._sessionKey);
           sendMail(u.email, 'Your Holdfast password was changed', 'Your password was changed and other devices were signed out. If this wasn\'t you, reset your password: ' + link('forgot'));
           return ok(meView(u));
@@ -1520,7 +1577,7 @@
           var ne = str(body.email, 200).toLowerCase();
           need(validEmail(ne), 'Enter a valid email'); need(ne !== u.email, 'That is already your email');
           need(u.pass, 'Set a password first (Settings → Password), then change your email.');
-          need(checkPass(u, body.password), 'Your password is wrong', 400);
+          need(checkPass(u, body.password, ctx), 'Your password is wrong', 400);
           need(!findByEmail(ne), 'That email is already used by another account', 409);
           need(mailAllowed(u, 'email'), 'We just sent a link. Try again in a few minutes.', 429);
           u.pendingEmail = ne; sendVerification(u, ne);
@@ -1553,7 +1610,7 @@
         }
         if (route('POST', 'account', 'delete')) {
           need(String(body.confirm || '') === 'DELETE', 'Type DELETE to confirm');
-          if (u.pass) need(checkPass(u, body.password), 'Your password is wrong', 400);
+          if (u.pass) need(checkPass(u, body.password, ctx), 'Your password is wrong', 400);
           need(!hasOpenObligations(u), 'You have open contracts. Finish or cancel them before deleting your account.', 409);
           var oldEmail = u.email;
           delete u.mfa; delete u.passkey; delete u.knownDevices;
@@ -1570,7 +1627,10 @@
           need(PRACTICE, 'Adding money needs a payment provider, which isn\'t connected yet.', 403);
           var amt = int(body.amount);
           need(amt >= 1 && amt <= 1000000, 'Top up between ₹1 and ₹10,00,000');
+          var topup=newReceipt('topup');
+          if (topup && topup.previous) return ok({balance:u.wallet,replay:true});
           txn(u.id, amt, 'Added practice money (not real money)');
+          if (topup) topup.save(null);
           return ok({ balance: u.wallet });
         }
 
@@ -1618,7 +1678,13 @@
           var pages = Math.max(1, Math.ceil(all.length / per));
           return ok({ contracts: all.slice((page - 1) * per, page * per).map(function (c) { return viewContract(c, u); }), total: all.length, page: page, pages: pages });
         }
-        if (route('POST', 'contracts') && !r[1]) return ok({ contract: createContract(u, body, ctx) });
+        if (route('POST', 'contracts') && !r[1]) {
+          var receipt=newReceipt('create');
+          if (receipt && receipt.previous) return ok({contract:viewContract(getContract(receipt.previous.id,u),u),replay:true});
+          var created=createContract(u,body,ctx);
+          if (receipt) receipt.save(created.id);
+          return ok({contract:created});
+        }
         if (route('GET', 'contracts') && r[1] && !r[2]) return ok({ contract: viewContract(getContract(r[1], u), u) });
         if (route('POST', 'contracts') && r[1] && r[2] === 'action') {
           var project = getContract(r[1], u);
@@ -1710,9 +1776,9 @@
           if (route('GET', 'admin', 'visits')) return ok({ days: visitStats(30), keptDays: VISIT_KEEP_DAYS });
           if (route('GET', 'admin', 'users')) {
             var aq = str(query.q, 100).toLowerCase();
-            return ok({ users: users.filter(function (x) { return !x.deleted && (!aq || (x.name + ' ' + x.email).toLowerCase().indexOf(aq) >= 0); }).slice(0, 200).map(function (x) {
+            return paged('users', users.filter(function (x) { return !x.deleted && (!aq || (x.name + ' ' + x.email).toLowerCase().indexOf(aq) >= 0); }), function (x) {
               var pu2 = publicUser(x.id); pu2.email = x.email; pu2.createdAt = x.createdAt; pu2.emailVerified = !!x.emailVerified; pu2.frozen = x.frozen || null; return pu2;
-            }) });
+            });
           }
           if (M === 'POST' && r[1] === 'users' && r[2] && (r[3] === 'freeze' || r[3] === 'unfreeze')) {
             var tu = store.users[r[2]]; need(tu && !tu.deleted, 'User not found', 404); need(tu.id !== u.id, 'You can\'t suspend yourself');
@@ -1724,9 +1790,9 @@
             return ok({ ok: true });
           }
           if (route('GET', 'admin', 'reports')) {
-            return ok({ reports: Object.keys(store.reports).map(function (k) { return store.reports[k]; }).sort(function (a, b) { return (a.status === 'open' ? 0 : 1) - (b.status === 'open' ? 0 : 1) || b.at - a.at; }).map(function (x) {
+            return paged('reports', Object.keys(store.reports).map(function (k) { return store.reports[k]; }).sort(function (a, b) { return (a.status === 'open' ? 0 : 1) - (b.status === 'open' ? 0 : 1) || b.at - a.at; }), function (x) {
               return Object.assign({}, x, { byName: userName(x.by), userName: x.userId ? userName(x.userId) : null, contractTitle: x.contractId && store.contracts[x.contractId] ? store.contracts[x.contractId].title : null });
-            }) });
+            });
           }
           if (M === 'POST' && r[1] === 'reports' && r[2] && r[3] === 'resolve') {
             var rp2 = store.reports[r[2]]; need(rp2, 'Report not found', 404);
@@ -1737,7 +1803,7 @@
           if (route('GET', 'admin', 'disputes')) {
             var list = [];
             contracts.forEach(function (c) { c.milestones.forEach(function (m) { if (m.dispute) list.push({ contractId: c.id, contractTitle: c.title, milestone: m.title, amount: m.amount, stage: m.dispute.stage, openedAt: m.dispute.openedAt, reason: m.dispute.reason, outcome: m.dispute.outcome, jurors: (m.dispute.jurors || []).map(userName), votes: m.dispute.votes.length, client: userName(c.clientId), freelancer: userName(m.deliveredBy || c.freelancerId) }); }); });
-            return ok({ disputes: list.sort(function (a, b) { return (a.stage === 'resolved' ? 1 : 0) - (b.stage === 'resolved' ? 1 : 0) || b.openedAt - a.openedAt; }) });
+            return paged('disputes', list.sort(function (a, b) { return (a.stage === 'resolved' ? 1 : 0) - (b.stage === 'resolved' ? 1 : 0) || b.openedAt - a.openedAt; }));
           }
           if (route('GET', 'admin', 'contracts') && r[2]) {
             var ac = store.contracts[r[2]]; need(ac, 'Contract not found', 404);
@@ -1750,7 +1816,7 @@
         if (e instanceof ApiError) return { status: e.status, body: { error: e.message } };
         if (deps.onError) deps.onError(e);
         return { status: 500, body: { error: 'Something went wrong on our side. Please try again.' } };
-      }
+      } finally { readIndex = null; }
       function ok(x) { return { status: 200, body: x }; }
     }
 

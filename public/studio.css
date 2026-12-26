@@ -46,3 +46,33 @@
 dialog.otp{margin:auto;width:min(94vw,400px);color:var(--ink);background:var(--surface)}
 dialog.otp::backdrop{background:#10153280}
 .otp input,.mbody label>input:not([type=checkbox],[type=radio]),.mbody label>textarea,#authform [name=otp],[data-passkey]{margin:8px 0 14px}
+
+/* Keep room for asynchronous controls even on narrow screens. */
+html{scrollbar-gutter:stable}
+#f-lookup{min-height:2.5em;overflow-wrap:anywhere}
+.review-loading,[data-version]{min-height:clamp(140px,32vw,360px)}
+.review-loading{display:grid;place-items:center}
+.pager{flex-wrap:wrap;row-gap:8px}
+.arow>div{min-width:0;overflow-wrap:anywhere}
+@media(max-width:520px){
+  .arow,.inbox{flex-wrap:wrap}
+  .arow>div:first-child{flex-basis:100%}
+  .inbox select{max-width:100%}
+  .pager{gap:6px;font-size:13px}
+}
+@media(prefers-reduced-motion:no-preference){
+  #content{animation:content-in .16s ease-out}
+  @keyframes content-in{from{opacity:.6;transform:translateY(3px)}}
+}
+#cookiebar{z-index:35}
+@media(max-width:720px){
+  body:has(.bottom-bar) #cookiebar{bottom:calc(74px + env(safe-area-inset-bottom))}
+  body:has(.mobile-action) #cookiebar{bottom:calc(126px + env(safe-area-inset-bottom))}
+  body.has-cookiebar:has(.bottom-bar) .content{padding-bottom:340px}
+  .tabs:has([data-atab]){display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:0}
+  .tabs [data-atab]{padding:12px 0;font-size:clamp(12px,3.4vw,14px)}
+}
+@media(max-width:350px){
+  .tabs:has([data-atab]){grid-template-columns:repeat(2,1fr)}
+  .bottom-bar .navi{padding-inline:2px}
+}

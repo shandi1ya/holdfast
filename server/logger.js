@@ -23,7 +23,7 @@ function createLogger(dir, { webhook, maxBytes = 5 * 1024 * 1024, keep = 5 } = {
   function alert(text) {
     if (!webhook || Date.now() - lastAlert < 60000) return;
     lastAlert = Date.now();
-    fetch(webhook, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: '[Holdfast] ' + text, content: '[Holdfast] ' + text }) }).catch(() => {});
+    fetch(webhook, { signal: AbortSignal.timeout(5000), method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: '[Holdfast] ' + text, content: '[Holdfast] ' + text }) }).catch(() => {});
   }
   return { log, alert, file };
 }

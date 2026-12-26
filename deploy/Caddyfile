@@ -1,0 +1,10 @@
+# On the private holdfast-edge network, use the Swarm service VIP for the UI.
+{$HOLDFAST_HOST} {
+    @backend path /api /api/* /auth /auth/*
+    handle @backend {
+        reverse_proxy holdfast-api:3000
+    }
+    handle {
+        reverse_proxy holdfast_web:3000
+    }
+}

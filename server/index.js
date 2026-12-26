@@ -13,7 +13,7 @@
  *   and keeps anonymous visit counts for the admin console
  *
  * Every setting lives in a .env file — see .env.example and docs/DEPLOY.md.
- * Uses only what comes with Node.js 22.16+ — nothing to install.
+ * Run npm ci --ignore-scripts with Node.js 22.16+ before starting.
  */
 const http = require('http');
 const https = require('https');
@@ -22,6 +22,10 @@ const path = require('path');
 const crypto = require('crypto');
 const { createApp, emptyStore } = require('../public/core.js');
 const google = require('./google.js');
+const passwords = require('./passwords');
+const {queue,breaker} = require('./jobs');
+const scanJob = queue(2,4);
+const summaryBreaker = breaker();
 const dbLib = require('./db.js');
 const { createFileStore } = require('./files.js');
 const { createMailer } = require('./mailer.js');
@@ -153,8 +157,9 @@ const app = createApp(store, {
   jurorEmails: addresses(env.JUROR_EMAILS),
   readOnlyAdmins: addresses(env.READ_ONLY_ADMINS),
   randomId: () => crypto.randomBytes(12).toString('hex'),
-  // scrypt, a deliberately slow password hash. Newer passwords ("s2$" salts) use stronger settings (~100 ms each).
-  hashPassword: (pw, salt) => crypto.scryptSync(String(pw).slice(0, 1024), salt, 32, String(salt).startsWith('s2$') ? { N: 32768, r: 8, p: 1, maxmem: 64 * 1024 * 1024 } : {}).toString('hex'),
+  asyncPasswords: true,
+  // Only the fixed local demo accounts use this legacy seed format.
+  hashPassword: (pw,salt) => crypto.scryptSync(pw,salt,32).toString('hex'),
   safeEqual: (a, b) => { const x = Buffer.from(String(a)), y = Buffer.from(String(b)); return x.length === y.length && crypto.timingSafeEqual(x, y); },
   maxFileBytes: CFG.maxUploadMb * 1024 * 1024,
   publicUrl: CFG.publicUrl,
@@ -233,20 +238,6 @@ function sessionCookie(token) {
   return token ? base + '; Max-Age=' + 90 * 86400 : base + '; Max-Age=0';
 }
 
-const CSP = [
-  "default-src 'self'", "script-src 'self'", "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
-  "font-src 'self' https://fonts.gstatic.com", "img-src 'self' data: blob:", "media-src 'self' blob:", "connect-src 'self'",
-  "frame-src 'self' blob:", "object-src 'none'", "base-uri 'self'", "form-action 'self' https://accounts.google.com", "frame-ancestors 'none'"
-].join('; ');
-function securityHeaders(res) {
-  res.setHeader('Content-Security-Policy', CSP);
-  res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-  res.setHeader('X-Frame-Options', 'DENY');
-  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
-  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()');
-  if (SECURE_COOKIE) res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
-}
 function sendJson(res, status, obj, extra) {
   res.writeHead(status, Object.assign({ 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, extra || {}));
   res.end(JSON.stringify(obj));
@@ -270,55 +261,9 @@ setInterval(() => { const t = Date.now(); for (const [k, b] of buckets) if (b.re
 const AUTH_ROUTES = /^\/api\/(login|register|password|verify|auth|google)/;
 
 /* ---------- static files ---------- */
-const MIME = {
-  '.html': 'text/html; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
-  '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json', '.txt': 'text/plain; charset=utf-8',
-  '.xml': 'application/xml; charset=utf-8',
-  '.webmanifest': 'application/manifest+json'
-};
-const staticCache = new Map();
-// Pages carry markers such as %SITE_URL%; they are filled in here (see server/site.js)
-const SITE = site.siteVars({ siteUrl: CFG.publicUrl, analytics: 'server', contactEmail: env.CONTACT_EMAIL });
-const SITE_TAG = crypto.createHash('sha256').update(JSON.stringify(SITE)).digest('hex').slice(0, 6);
-const NOT_FOUND_PAGE = path.join(PUBLIC_DIR, '404.html');
-function sendFile(req, res, file, st, status) {
-  const templated = site.TEMPLATED.test(file);
-  const etag = '"' + st.size.toString(36) + '-' + st.mtimeMs.toString(36) + (templated ? '-' + SITE_TAG : '') + '"';
-  if (status === 200 && req.headers['if-none-match'] === etag) { res.writeHead(304); return res.end(); }
-  let data = staticCache.get(file + etag);
-  if (!data) {
-    data = fs.readFileSync(file);
-    if (templated) data = Buffer.from(site.render(data.toString('utf8'), SITE));
-    staticCache.set(file + etag, data);
-  }
-  res.writeHead(status, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control': status === 200 ? 'no-cache' : 'no-store', ETag: etag, 'Content-Length': data.length });
-  res.end(req.method === 'HEAD' ? undefined : data);
-}
-function notFound(req, res) {
-  fs.stat(NOT_FOUND_PAGE, (err, st) => {
-    if (err || !st.isFile()) { res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end('Not found'); }
-    sendFile(req, res, NOT_FOUND_PAGE, st, 404);
-  });
-}
-function serveStatic(req, res) {
-  let p;
-  try { p = decodeURIComponent(req.url.split('?')[0]); } catch (e) { res.writeHead(400); return res.end('Bad request'); }
-  if (/[\x00-\x1f\x7f]/.test(p)) { res.writeHead(400); return res.end('Bad request'); }
-  if (p === '/') p = '/index.html';
-  // one address per page: /privacy.html moves to /privacy
-  if (/^\/[a-z0-9-]+\.html$/.test(p) && p !== '/index.html' && p !== '/404.html') { res.writeHead(301, { Location: p.slice(0, -5) }); return res.end(); }
-  const file = path.normalize(path.join(PUBLIC_DIR, p));
-  if (!file.startsWith(PUBLIC_DIR + path.sep)) { res.writeHead(403); return res.end('Forbidden'); }
-  // "/privacy" is the file privacy.html
-  const candidates = path.extname(file) ? [file] : [file, file + '.html'];
-  (function next(i) {
-    if (i >= candidates.length) return notFound(req, res);
-    fs.stat(candidates[i], (err, st) => {
-      if (err || !st.isFile()) return next(i + 1);
-      sendFile(req, res, candidates[i], st, candidates[i] === NOT_FOUND_PAGE ? 404 : 200);
-    });
-  })(0);
-}
+const {assets,securityHeaders} = require('./assets');
+const web = assets(CFG.publicUrl,env.CONTACT_EMAIL,env.REDIS_URL);
+const metrics = require('./telemetry').monitor(log,env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT);
 
 /* ---------- Google sign-in ---------- */
 const oauthStates = new Map(); // state -> { nonce, bind, exp }  (protects against forged callbacks)
@@ -392,7 +337,7 @@ function handleApi(req, res, ctx) {
   // and, when the browser says where it came from, come from our own site.
   if (req.method !== 'GET' && req.method !== 'HEAD' && !bearer) {
     const origin = req.headers.origin;
-    if (!req.headers['x-holdfast'] || (origin && origin !== PUBLIC_ORIGIN && !sameHost(origin, req))) {
+    if (!req.headers['x-holdfast'] || (origin && origin !== PUBLIC_ORIGIN && (runtime.production || !sameHost(origin, req)))) {
       return sendJson(res, 403, { error: 'This request was blocked because it did not come from the Holdfast website.' });
     }
   }
@@ -475,15 +420,20 @@ function handleApi(req, res, ctx) {
 
   readBody(req, res, async (body) => {
     try {
+      if (req.method==='POST') {
+        const path = url.pathname.replace(/^\/+|\/+$/g,'');
+        ctx.credentials = await passwords.prepare(path,body,token,app,store);
+      }
       if (req.method === 'POST' && url.pathname === '/api/files') {
         if (!app.userIdFor(token)) return sendJson(res, 401, { error: 'Please log in' });
         if (!files.enabled) return sendJson(res, 503, { error: 'Uploads are temporarily disabled.' });
         if (typeof body.data !== 'string' || !body.data || body.data.length > MAX_BODY) return sendJson(res, 400, { error: 'Invalid file' });
         if (!hasSpace(CFG.dataDir, runtime.reserve + body.data.length * 2)) return unavailable(res);
-        if (!await files.inspect(body.data)) return sendJson(res, 503, { error: 'Upload could not be cleared by the scanner.' });
+        if (!await scanJob(()=>files.inspect(body.data))) return sendJson(res, 503, { error: 'Upload could not be cleared by the scanner.' });
         ctx.inspected = body.data;
       }
       if (!ready()) return unavailable(res);
+      if (res.destroyed || res.writableEnded) return;
       const t0 = Date.now();
       const result = !CFG.demo && req.method==='POST' && url.pathname.startsWith('/api/auth/key/')
         ? await security.passkey(url.pathname.slice('/api/auth/key/'.length),body,token,ctx,app,store)
@@ -497,10 +447,12 @@ function handleApi(req, res, ctx) {
       if (result.status === 200 && /^\/api\/(logout|account\/delete)/.test(url.pathname) && cookieToken) extra['Set-Cookie'] = sessionCookie(null);
       if (result.status === 401 && cookieToken && !bearer) extra['Set-Cookie'] = sessionCookie(null);
       if (!save()) return unavailable(res);
+      if (url.pathname === '/api/admin/stats' && result.status===200) result.body.latency = metrics.stats();
       sendJson(res, result.status, result.body, extra);
       if (result.status >= 500) log('error', 'API error', { path: url.pathname, status: result.status });
       else log('debug', req.method + ' ' + url.pathname, { req: 1, status: result.status, ms: Date.now() - t0 });
     } catch (err) {
+      if (err.code==='HF_BUSY') return sendJson(res,503,{error:'Busy. Retry in a few seconds.'},{'Retry-After':'5'});
       log('error', 'API request failed', { error: err.message });
       if (!res.headersSent) sendJson(res, 500, { error: 'Request failed' });
     }
@@ -510,7 +462,8 @@ function sameHost(origin, req) { try { return new URL(origin).host === req.heade
 
 /* ---------- server ---------- */
 function onRequest(req, res) {
-  securityHeaders(res);
+  securityHeaders(res, SECURE_COOKIE);
+  if (req.url.startsWith('/api/')) metrics.observe(req,res);
   if ((req.url.startsWith('/api/') || req.url.startsWith('/auth/')) && !ready()) return unavailable(res);
   // HTTPS everywhere: behind a proxy, send anyone who arrived over plain http to the https address
   if (SECURE_COOKIE && CFG.trustProxy && String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim() === 'http') {
@@ -525,7 +478,7 @@ function onRequest(req, res) {
     }
     if (req.url.startsWith('/api/')) return handleApi(req, res, ctx);
     if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405); return res.end(); }
-    return serveStatic(req, res);
+    return web.serveStatic(req, res);
   } catch (e) {
     log('error', 'Request failed', { error: e.message, path: req.url.split('?')[0] });
     if (!res.headersSent) sendJson(res, 500, { error: 'Something went wrong on our side. Please try again.' });
@@ -580,7 +533,7 @@ async function aiJob() {
       const rec = app.disputeRecord(d.contractId, d.milestoneId);
       if (!rec) continue;
       try {
-        const summary = await ai.summarise(ai.minimise(rec), { apiKey: CFG.aiKey, model: CFG.aiModel });
+        const summary = await summaryBreaker(()=>ai.summarise(ai.minimise(rec), { apiKey: CFG.aiKey, model: CFG.aiModel }));
         summary.flags = [...ai.scanText(rec)];
         app.setAiSummary(d.contractId, d.milestoneId, summary);
         save();
@@ -601,7 +554,7 @@ function shutdown(sig) {
   log('info', 'Stopping (' + sig + ')…');
   jobs.forEach(clearInterval);
   streams.forEach((set) => set.forEach((r) => { try { r.end(); } catch (e) { /* closed */ } }));
-  server.close(() => { save(); db.close(); process.exit(0); });
+  server.close(async () => { save(); db.close(); web.close(); await metrics.close(); process.exit(0); });
   setTimeout(() => { save(); db.close(); process.exit(0); }, 5000).unref();
 }
 process.on('SIGINT', () => shutdown('SIGINT'));

@@ -213,3 +213,7 @@ These controls apply to the Node backend with `DEMO_MODE=false`. The static buil
 ### Evidence required before handling money
 
 Keep live settlement disabled. Record the staging commit, restore and reconciliation results, backup age, monitoring alerts, measured recovery time, load test and rollback results. Obtain independent review of account recovery, permissions, ledger integrity and dispute handling. A production database migration needs a tested cutover and rollback. Confirm a licensed provider arrangement, identity checks, applicable legal terms, privacy, retention, refunds and escalation procedures with qualified reviewers before any real funds are accepted. No live provider is wired into this repository.
+
+## Performance and operations
+
+Follow [the readiness checklist](READINESS.md) for password migration, latency reporting, the optional public cache and replica rollout. Keep one API writer.
