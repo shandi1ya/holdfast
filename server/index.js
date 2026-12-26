@@ -109,8 +109,13 @@ if (runtime.production && fs.readdirSync(CFG.dataDir).some(n => !/^(holdfast\.db
 fs.chmodSync(CFG.dataDir, 0o700);
 
 /* ---------- logging, database, files, email ---------- */
-const logger = createLogger(path.join(CFG.dataDir, 'logs'), { webhook: CFG.alertWebhook });
+const logger = createLogger(path.join(CFG.dataDir, 'logs'), { webhook: CFG.alertWebhook, signingKey: env.ALERT_SIGNING_KEY });
 const log = logger.log;
+const diagnostics = require('./diagnostics').diagnostics(log);
+const features = Object.freeze({
+  reviewWebp:bool(env.REVIEW_WEBP,true),
+  browserDiagnostics:bool(env.BROWSER_DIAGNOSTICS,false)
+});
 const db = dbLib.open(CFG.dataDir, emptyStore, log);
 const store = db.store;
 if (runtime.production && (store.clock.offsetMs || Object.values(store.users).some(u => /^demo-/.test(u.salt || '')))) {
@@ -307,11 +312,11 @@ async function handleGoogle(req, res, ctx) {
 /* ---------- API ---------- */
 function readBody(req, res, cb) {
   let size = 0;
-  const limit = req.url.split('?')[0] === '/api/files' ? MAX_BODY : MAX_JSON;
+  const limit = req.url.split('?')[0] === '/api/files' ? MAX_BODY : req.url.startsWith('/api/client-errors') ? 512 : MAX_JSON;
   const chunks = [];
   req.on('data', (c) => {
     size += c.length;
-    if (size > limit) { if (!res.headersSent) sendJson(res, 413, { error: limit === MAX_JSON ? 'That is too long.' : 'That is too large. Files can be up to ' + CFG.maxUploadMb + ' MB.' }); req.destroy(); return; }
+    if (size > limit) { if (!res.headersSent) sendJson(res, 413, { error: limit !== MAX_BODY ? 'That is too long.' : 'That is too large. Files can be up to ' + CFG.maxUploadMb + ' MB.' }); req.destroy(); return; }
     chunks.push(c);
   });
   req.on('end', () => {
@@ -352,10 +357,22 @@ function handleApi(req, res, ctx) {
   if (!wait && url.pathname === '/api/visit') wait = limited('visit:' + ip, 120, 10 * 60000);
   if (wait) return sendJson(res, 429, { error: 'Too many requests. Please wait ' + wait + ' seconds and try again.' }, { 'Retry-After': String(wait) });
 
+  if (url.pathname==='/api/readyz' && req.method==='GET') {
+    const healthy=ready();
+    return sendJson(res,healthy?200:503,{ok:healthy});
+  }
   if (url.pathname === '/api/healthz') return sendJson(res, 200, { ok: true, db: db.kind, uploads: files.enabled, backup: backupHealthy });
   if (url.pathname === '/api/health' && req.method === 'GET') return sendJson(res, 200, {
-    app: 'holdfast', ok: true, ...app.flags(), uploads: files.enabled, mail: mailer ? 'smtp' : (CFG.demo ? 'outbox' : 'off')
+    app: 'holdfast', ok: true, features, ...app.flags(), uploads: files.enabled, mail: mailer ? 'smtp' : (CFG.demo ? 'outbox' : 'off')
   });
+
+  if (url.pathname==='/api/client-errors') {
+    if (!features.browserDiagnostics || req.method!=='POST') return sendJson(res,404,{error:'Not found'});
+    if (!app.userIdFor(token)) return sendJson(res,401,{error:'Please sign in'});
+    if (limited('diagnostics:'+ip,10,60000)) return sendJson(res,429,{error:'Too many reports'});
+    return readBody(req,res,body=>diagnostics.browser(body)
+      ? sendJson(res,202,{ok:true}) : sendJson(res,400,{error:'Unknown error group'}));
+  }
 
   // live updates
   if (url.pathname === '/api/events' && req.method === 'GET') {
@@ -447,7 +464,10 @@ function handleApi(req, res, ctx) {
       if (result.status === 200 && /^\/api\/(logout|account\/delete)/.test(url.pathname) && cookieToken) extra['Set-Cookie'] = sessionCookie(null);
       if (result.status === 401 && cookieToken && !bearer) extra['Set-Cookie'] = sessionCookie(null);
       if (!save()) return unavailable(res);
-      if (url.pathname === '/api/admin/stats' && result.status===200) result.body.latency = metrics.stats();
+      if (url.pathname === '/api/admin/stats' && result.status===200) {
+        result.body.latency=metrics.stats();
+        result.body.errors=diagnostics.recent();
+      }
       sendJson(res, result.status, result.body, extra);
       if (result.status >= 500) log('error', 'API error', { path: url.pathname, status: result.status });
       else log('debug', req.method + ' ' + url.pathname, { req: 1, status: result.status, ms: Date.now() - t0 });
@@ -463,7 +483,11 @@ function sameHost(origin, req) { try { return new URL(origin).host === req.heade
 /* ---------- server ---------- */
 function onRequest(req, res) {
   securityHeaders(res, SECURE_COOKIE);
-  if (req.url.startsWith('/api/')) metrics.observe(req,res);
+  if (req.url==='/api/livez' && req.method==='GET') return sendJson(res,200,{ok:true});
+  if (req.url.startsWith('/api/')) {
+    metrics.observe(req,res);
+    diagnostics.api(req.url,res);
+  }
   if ((req.url.startsWith('/api/') || req.url.startsWith('/auth/')) && !ready()) return unavailable(res);
   // HTTPS everywhere: behind a proxy, send anyone who arrived over plain http to the https address
   if (SECURE_COOKIE && CFG.trustProxy && String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim() === 'http') {

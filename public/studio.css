@@ -76,3 +76,14 @@ html{scrollbar-gutter:stable}
   .tabs:has([data-atab]){grid-template-columns:repeat(2,1fr)}
   .bottom-bar .navi{padding-inline:2px}
 }
+
+.undo-line{display:flex;align-items:center;justify-content:space-between;gap:14px;margin:12px 0;padding:12px 16px;border-radius:var(--r);background:var(--brand-soft);color:var(--brand-ink)}
+.undo-line span{min-width:0;overflow-wrap:anywhere}
+.undo-line .btn{flex:none}
+.operations{margin-top:18px}
+.operations summary{font-weight:600}
+@media(max-width:720px){
+  body:has(.bottom-bar) #toasts{bottom:calc(78px + env(safe-area-inset-bottom));width:max-content;max-width:92vw}
+  body:has(.mobile-action) #toasts{bottom:calc(134px + env(safe-area-inset-bottom))}
+  body.has-cookiebar:has(.bottom-bar) #toasts{bottom:calc(264px + env(safe-area-inset-bottom))}
+}

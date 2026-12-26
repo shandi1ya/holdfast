@@ -6,7 +6,7 @@ const {assets,securityHeaders} = require('./assets');
 const env = process.env;
 const url = new URL(env.PUBLIC_URL);
 if (url.protocol!=='https:') throw new Error('Set PUBLIC_URL to the HTTPS site');
-for (const name of ['index.html','ui.js','core.js','styles.css','studio.css','vendor/pdf.min.mjs','vendor/pdf.worker.min.mjs']) {
+for (const name of ['index.html','ui.js','pages/admin.mjs','pages/contract.mjs','pages/new.mjs','pages/wallet.mjs','core.js','styles.css','studio.css','vendor/pdf.min.mjs','vendor/pdf.worker.min.mjs']) {
   fs.accessSync(path.join(__dirname,'../public',name),fs.constants.R_OK);
 }
 const web = assets(url.origin,env.CONTACT_EMAIL,env.REDIS_URL);

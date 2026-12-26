@@ -40,7 +40,7 @@ const SECRET_PATTERNS = [
   [/xkeysib-[a-f0-9]{30,}/, 'Brevo key'], [/SG\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}/, 'SendGrid key'], [/sk_live_[0-9a-zA-Z]{20,}/, 'Stripe live key'],
   [/rzp_live_[0-9a-zA-Z]{10,}/, 'Razorpay live key'], [/AKIA[0-9A-Z]{16}/, 'AWS access key'], [/-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----/, 'private key'],
   [/gh[pousr]_[A-Za-z0-9]{36,}/, 'GitHub token'], [/hooks\.slack\.com\/services\/[A-Z0-9/]+/i, 'Slack webhook'], [/discord(app)?\.com\/api\/webhooks\/\d+\/[\w-]+/, 'Discord webhook'],
-  [/^[ \t]*(SMTP_PASS|GOOGLE_CLIENT_SECRET|ANTHROPIC_API_KEY|REDIS_URL|MFA_KEY|OTEL_EXPORTER_OTLP_HEADERS)[ \t]*=[ \t]*(?!your|<|\.\.\.|\S*xxxx)[^\s#]{8,}/m, 'filled-in secret setting']
+  [/^[ \t]*(SMTP_PASS|GOOGLE_CLIENT_SECRET|ANTHROPIC_API_KEY|REDIS_URL|MFA_KEY|ALERT_SIGNING_KEY|ALERT_WEBHOOK_URL|PRACTICE_MIRROR_URL|OTEL_EXPORTER_OTLP_HEADERS)[ \t]*=[ \t]*(?!your|<|\.\.\.|\S*xxxx)[^\s#]{8,}/m, 'filled-in secret setting']
 ];
 function walk(dir, out) {
   fs.readdirSync(dir, { withFileTypes: true }).forEach((d) => {
@@ -140,9 +140,9 @@ else ok('Update packages', 'Node.js ' + process.version + '. Install each new 22
 
 /* ---------- 5. Unused code ---------- */
 let unused = [];
-['public/ui.js', 'public/core.js'].concat(fs.readdirSync(path.join(ROOT, 'server')).filter((f) => f.endsWith('.js')).map((f) => 'server/' + f)).forEach((f) => {
+['public/ui.js', 'public/core.js', ...fs.readdirSync(path.join(ROOT,'public/pages')).filter(n=>n.endsWith('.mjs')).map(n=>'public/pages/'+n)].concat(fs.readdirSync(path.join(ROOT, 'server')).filter((f) => f.endsWith('.js')).map((f) => 'server/' + f)).forEach((f) => {
   const s = fs.readFileSync(path.join(ROOT, f), 'utf8');
-  [...new Set([...s.matchAll(/function ([A-Za-z_][\w]*)\s*\(/g)].map((m) => m[1]))].forEach((n) => {
+  [...new Set([...s.matchAll(/(?<!export )(?<!return )function ([A-Za-z_][\w]*)\s*\(/g)].map((m) => m[1]))].forEach((n) => {
     if ((s.match(new RegExp('\\b' + n + '\\b', 'g')) || []).length < 2) unused.push(f + ': ' + n);
   });
 });

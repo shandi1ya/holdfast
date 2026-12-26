@@ -1,0 +1,29 @@
+-- Run as the schema owner in a dedicated practice database. The runtime
+-- login must be a separate non-owner without elevated privileges.
+BEGIN;
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='holdfast_mirror_writer') THEN
+    CREATE ROLE holdfast_mirror_writer NOLOGIN NOSUPERUSER NOBYPASSRLS;
+  END IF;
+END $$;
+CREATE TABLE IF NOT EXISTS public.holdfast_practice_postings (
+  tx text NOT NULL, leg smallint CHECK (leg IN (0,1)), account text NOT NULL,
+  amount bigint NOT NULL, at_ms bigint NOT NULL, PRIMARY KEY(tx,leg)
+);
+REVOKE ALL ON public.holdfast_practice_postings FROM PUBLIC, holdfast_mirror_writer;
+GRANT USAGE ON SCHEMA public TO holdfast_mirror_writer;
+GRANT SELECT, INSERT ON public.holdfast_practice_postings TO holdfast_mirror_writer;
+ALTER TABLE public.holdfast_practice_postings ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.holdfast_practice_postings FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS reconcile_all ON public.holdfast_practice_postings;
+DROP POLICY IF EXISTS append_postings ON public.holdfast_practice_postings;
+-- The reconciler must see every existing row to detect discrepancies.
+CREATE POLICY reconcile_all ON public.holdfast_practice_postings
+  FOR SELECT TO holdfast_mirror_writer USING (true);
+CREATE POLICY append_postings ON public.holdfast_practice_postings
+  FOR INSERT TO holdfast_mirror_writer WITH CHECK (
+    (leg=0 AND account LIKE 'wallet:_%') OR
+    (leg=1 AND (account LIKE 'contract:_%' OR account='practice:issuance'))
+  );
+COMMIT;
